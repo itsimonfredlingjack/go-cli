@@ -1,0 +1,384 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/codegentic/codegentic/internal/cli/contracts"
+	"github.com/codegentic/codegentic/internal/cli/validation"
+	"github.com/codegentic/codegentic/internal/di"
+	"github.com/codegentic/codegentic/internal/tui"
+)
+
+var (
+	version = "0.1.0"
+	commit  = "dev"
+	date    = "unknown"
+)
+
+type app struct {
+	container *di.Container
+	decoder   *validation.Decoder
+	stdout    io.Writer
+	stderr    io.Writer
+	globals   contracts.GlobalInput
+}
+
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e exitError) Error() string {
+	if e.err == nil {
+		return ""
+	}
+	return e.err.Error()
+}
+
+func (e exitError) Unwrap() error {
+	return e.err
+}
+
+var errStopExecution = errors.New("stop execution")
+
+func withExitCode(code int, err error) error {
+	if err == nil {
+		return nil
+	}
+	return exitError{code: code, err: err}
+}
+
+func main() {
+	os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	container, err := di.NewContainer(di.BootstrapOptions{
+		VersionInfo: di.VersionInfo{
+			Version: version,
+			Commit:  commit,
+			Date:    date,
+		},
+		LogOutput: stderr,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "bootstrap container: %v\n", err)
+		return 1
+	}
+
+	application := &app{
+		container: container,
+		decoder:   validation.NewDecoder(),
+		stdout:    stdout,
+		stderr:    stderr,
+	}
+
+	root := application.newRootCommand()
+	root.SetArgs(args)
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+
+	if err := root.ExecuteContext(ctx); err != nil {
+		if errors.Is(err, errStopExecution) {
+			return 0
+		}
+
+		exitCode := 1
+		message := err.Error()
+
+		var coded exitError
+		if errors.As(err, &coded) {
+			exitCode = coded.code
+			message = coded.Error()
+		} else if isUsageError(err) {
+			exitCode = 2
+		}
+
+		if strings.TrimSpace(message) != "" {
+			fmt.Fprintln(stderr, message)
+		}
+		if exitCode == 2 {
+			fmt.Fprintln(stderr)
+			fmt.Fprintln(stderr, "Use --help for usage.")
+		}
+
+		return exitCode
+	}
+
+	return 0
+}
+
+func isUsageError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "unknown command") ||
+		strings.Contains(msg, "unknown flag") ||
+		strings.Contains(msg, "validation failed") ||
+		strings.Contains(msg, "decode input")
+}
+
+func (a *app) newRootCommand() *cobra.Command {
+	var flagConfig string
+	var flagApp string
+	var flagModel string
+	var flagSession string
+	var flagProvider string
+	var flagProviderBaseURL string
+	var flagProviderAPIKeyEnv string
+	var flagVersion bool
+
+	root := &cobra.Command{
+		Use:           "codegentic",
+		Short:         "Pragmatic agentic coding CLI",
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return withExitCode(2, fmt.Errorf("unknown arguments: %s", strings.Join(args, " ")))
+			}
+
+			raw := map[string]any{}
+			chatInput, err := validation.DecodeAndValidate[contracts.ChatInput](a.decoder, raw)
+			if err != nil {
+				return withExitCode(2, err)
+			}
+			return a.handleChat(cmd.Context(), chatInput.Normalize())
+		},
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			raw := map[string]any{
+				"config":               flagConfig,
+				"app":                  flagApp,
+				"model":                flagModel,
+				"session":              flagSession,
+				"provider":             flagProvider,
+				"provider_base_url":    flagProviderBaseURL,
+				"provider_api_key_env": flagProviderAPIKeyEnv,
+			}
+
+			globals, err := validation.DecodeAndValidate[contracts.GlobalInput](a.decoder, raw)
+			if err != nil {
+				return withExitCode(2, err)
+			}
+			a.globals = globals.Normalize()
+
+			if flagVersion {
+				a.printVersion()
+				return errStopExecution
+			}
+			return nil
+		},
+	}
+	root.CompletionOptions.DisableDefaultCmd = true
+
+	root.PersistentFlags().StringVar(&flagConfig, "config", "", "Path to an extra config TOML file")
+	root.PersistentFlags().StringVar(&flagApp, "app", "", "Override app name")
+	root.PersistentFlags().StringVar(&flagModel, "model", "", "Override model name")
+	root.PersistentFlags().StringVar(&flagSession, "session", "", "Override session name")
+	root.PersistentFlags().StringVar(&flagProvider, "provider", "", "Select provider: mock|openai|anthropic")
+	root.PersistentFlags().StringVar(&flagProviderBaseURL, "provider-base-url", "", "Override provider API base URL")
+	root.PersistentFlags().StringVar(&flagProviderAPIKeyEnv, "provider-api-key-env", "", "Override provider API key env var name")
+	root.PersistentFlags().BoolVarP(&flagVersion, "version", "v", false, "Show version")
+
+	root.AddCommand(a.newChatCommand())
+	root.AddCommand(a.newConfigCommand())
+	root.AddCommand(a.newCompletionCommand())
+	root.AddCommand(a.newVersionCommand())
+
+	return root
+}
+
+func (a *app) newChatCommand() *cobra.Command {
+	var flagPrompt string
+	var flagTimeout string
+
+	chatCmd := &cobra.Command{
+		Use:   "chat",
+		Short: "Run interactive chat or a one-shot prompt",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			raw := map[string]any{
+				"prompt":  flagPrompt,
+				"timeout": flagTimeout,
+			}
+
+			input, err := validation.DecodeAndValidate[contracts.ChatInput](a.decoder, raw)
+			if err != nil {
+				return withExitCode(2, err)
+			}
+
+			return a.handleChat(cmd.Context(), input.Normalize())
+		},
+	}
+
+	chatCmd.Flags().StringVar(&flagPrompt, "prompt", "", "Run a single non-interactive prompt")
+	chatCmd.Flags().StringVar(&flagTimeout, "timeout", "", "Override provider timeout, e.g. 5s")
+
+	return chatCmd
+}
+
+func (a *app) newConfigCommand() *cobra.Command {
+	configCmd := &cobra.Command{
+		Use:   "config",
+		Short: "Inspect configuration",
+	}
+
+	showCmd := &cobra.Command{
+		Use:   "show",
+		Short: "Show effective merged configuration",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			raw := map[string]any{}
+			if _, err := validation.DecodeAndValidate[contracts.ConfigShowInput](a.decoder, raw); err != nil {
+				return withExitCode(2, err)
+			}
+
+			return a.handleConfigShow()
+		},
+	}
+
+	configCmd.AddCommand(showCmd)
+	return configCmd
+}
+
+func (a *app) newVersionCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Show build version",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			raw := map[string]any{}
+			if _, err := validation.DecodeAndValidate[contracts.VersionInput](a.decoder, raw); err != nil {
+				return withExitCode(2, err)
+			}
+			a.printVersion()
+			return nil
+		},
+	}
+}
+
+func (a *app) newCompletionCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "completion [bash|zsh|fish|powershell]",
+		Short: "Generate shell completion script",
+		Long: strings.TrimSpace(`
+Generate shell completion scripts for codegentic.
+
+Examples:
+  codegentic completion bash
+  codegentic completion zsh
+  codegentic completion fish
+  codegentic completion powershell
+`),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) != 1 {
+				return withExitCode(2, errors.New("completion requires one shell argument: bash|zsh|fish|powershell"))
+			}
+
+			shell := strings.ToLower(strings.TrimSpace(args[0]))
+			out := cmd.OutOrStdout()
+
+			var err error
+			switch shell {
+			case "bash":
+				err = cmd.Root().GenBashCompletionV2(out, true)
+			case "zsh":
+				err = cmd.Root().GenZshCompletion(out)
+			case "fish":
+				err = cmd.Root().GenFishCompletion(out, true)
+			case "powershell":
+				err = cmd.Root().GenPowerShellCompletionWithDesc(out)
+			default:
+				return withExitCode(2, fmt.Errorf("unsupported shell %q (expected one of: bash, zsh, fish, powershell)", args[0]))
+			}
+			if err != nil {
+				return withExitCode(1, fmt.Errorf("generate %s completion: %w", shell, err))
+			}
+			return nil
+		},
+	}
+}
+
+func (a *app) handleChat(ctx context.Context, input contracts.ChatInput) error {
+	cfg, err := a.container.ConfigLoader.Load(a.globals)
+	if err != nil {
+		return withExitCode(1, fmt.Errorf("load config: %w", err))
+	}
+
+	if timeout, ok, err := input.TimeoutDuration(); err != nil {
+		return withExitCode(2, err)
+	} else if ok {
+		cfg.ProviderTimeout = timeout
+	}
+
+	registry, err := a.container.ToolRegistryFactory.NewRegistry()
+	if err != nil {
+		return withExitCode(1, fmt.Errorf("build tool registry: %w", err))
+	}
+	loop, err := a.container.LoopFactory.NewLoop(cfg, registry)
+	if err != nil {
+		return withExitCode(1, fmt.Errorf("create loop: %w", err))
+	}
+
+	if input.Prompt != "" {
+		output, err := di.RunPrompt(ctx, loop, input.Prompt)
+		if strings.TrimSpace(output) != "" {
+			fmt.Fprintln(a.stdout, strings.TrimSpace(output))
+		}
+		if err != nil {
+			return withExitCode(1, fmt.Errorf("prompt failed: %w", err))
+		}
+		return nil
+	}
+
+	model := tui.NewModel(tui.Options{
+		AppName:     cfg.AppName,
+		ModelName:   cfg.ModelName,
+		SessionName: cfg.SessionName,
+		Loop:        loop,
+	})
+	if err := a.container.ProgramRunner.Run(model); err != nil {
+		return withExitCode(1, fmt.Errorf("run tui: %w", err))
+	}
+
+	return nil
+}
+
+func (a *app) handleConfigShow() error {
+	cfg, err := a.container.ConfigLoader.Load(a.globals)
+	if err != nil {
+		return withExitCode(1, fmt.Errorf("load config: %w", err))
+	}
+
+	fmt.Fprintln(a.stdout, "# source order")
+	for _, source := range a.container.ConfigLoader.Sources(a.globals) {
+		fmt.Fprintf(a.stdout, "- %s\n", source)
+	}
+	fmt.Fprintln(a.stdout)
+	fmt.Fprintf(a.stdout, "app_name = %q\n", cfg.AppName)
+	fmt.Fprintf(a.stdout, "model_name = %q\n", cfg.ModelName)
+	fmt.Fprintf(a.stdout, "session_name = %q\n", cfg.SessionName)
+	fmt.Fprintf(a.stdout, "provider_name = %q\n", cfg.ProviderName)
+	fmt.Fprintf(a.stdout, "provider_base_url = %q\n", cfg.ProviderBaseURL)
+	fmt.Fprintf(a.stdout, "provider_api_key_env = %q\n", cfg.ProviderAPIKeyEnv)
+	fmt.Fprintf(a.stdout, "provider_api_key_status = %q\n", a.container.ConfigLoader.APIKeyStatus(cfg))
+	fmt.Fprintf(a.stdout, "provider_timeout = %q\n", cfg.ProviderTimeout)
+	fmt.Fprintf(a.stdout, "tool_timeout = %q\n", cfg.ToolTimeout)
+	fmt.Fprintf(a.stdout, "provider_max_retries = %d\n", cfg.ProviderMaxRetries)
+	fmt.Fprintf(a.stdout, "tool_max_retries = %d\n", cfg.ToolMaxRetries)
+	fmt.Fprintf(a.stdout, "retry_backoff = %q\n", cfg.RetryBackoff)
+
+	return nil
+}
+
+func (a *app) printVersion() {
+	fmt.Fprintf(a.stdout, "codegentic %s (%s) built %s\n", a.container.VersionInfo.Version, a.container.VersionInfo.Commit, a.container.VersionInfo.Date)
+}
