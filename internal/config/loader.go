@@ -98,6 +98,15 @@ func UserConfigPath() (string, error) {
 	return filepath.Join(homeDir, ".codegentic", "config.toml"), nil
 }
 
+// UserStatePath returns the default per-user persisted UI state path.
+func UserStatePath() (string, error) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve user home dir: %w", err)
+	}
+	return filepath.Join(homeDir, ".codegentic", "ui_state.json"), nil
+}
+
 func parseFile(path string) (partialConfig, error) {
 	var out partialConfig
 

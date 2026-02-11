@@ -35,4 +35,11 @@ type Options struct {
 	SessionName string
 	Loop        agent.Loop
 	RandomSeed  int64
+	InitialUI   UIState
+}
+
+// UIState captures persisted TUI UI preferences.
+type UIState struct {
+	SidebarFocus     int
+	SidebarCollapsed map[string]bool
 }

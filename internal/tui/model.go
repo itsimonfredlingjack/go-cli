@@ -84,9 +84,10 @@ type Model struct {
 	modelName   string
 	sessionName string
 
-	sidebarFocus     int
-	sidebarCollapsed map[string]bool
-	showShortcuts    bool
+	sidebarFocus          int
+	sidebarCollapsed      map[string]bool
+	sidebarHoverSectionID string
+	showShortcuts         bool
 
 	loop            agent.Loop
 	theme           styles.Theme
@@ -130,20 +131,16 @@ func NewModel(opts Options) *Model {
 		modelName:         modelName,
 		sessionName:       sessionName,
 		sidebarFocus:      0,
-		sidebarCollapsed: map[string]bool{
-			sidebarSectionSession: false,
-			sidebarSectionRuntime: false,
-			sidebarSectionTools:   false,
-			sidebarSectionKeys:    false,
-		},
-		showShortcuts: false,
-		loop:          opts.Loop,
-		theme:         theme,
+		sidebarCollapsed:  defaultSidebarCollapsedState(),
+		showShortcuts:     false,
+		loop:              opts.Loop,
+		theme:             theme,
 		messageRenderer: components.NewMessageRenderer(theme, components.MessageRendererOptions{
 			UserName:      "You",
 			AssistantName: appName,
 		}),
 	}
+	m.applyInitialUIState(opts.InitialUI)
 	return m
 }
 
@@ -175,6 +172,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clampScroll()
 	case tea.KeyPressMsg:
 		return m.handleKey(typed)
+	case tea.MouseClickMsg:
+		m.handleMouseClick(typed)
+	case tea.MouseMotionMsg:
+		m.handleMouseMotion(typed)
 	case tea.MouseWheelMsg:
 		mouse := typed.Mouse()
 		switch mouse.Button {
@@ -687,9 +688,135 @@ func (m *Model) setSidebarCollapsed(sectionID string, collapsed bool) {
 	m.sidebarCollapsed[sectionID] = collapsed
 }
 
+func (m *Model) handleMouseClick(msg tea.MouseClickMsg) {
+	if m.showShortcuts {
+		return
+	}
+	mouse := msg.Mouse()
+	if mouse.Button != tea.MouseLeft {
+		return
+	}
+
+	sectionID, ok := m.sidebarSectionAtMouse(mouse)
+	if !ok {
+		return
+	}
+
+	m.setSidebarFocusBySectionID(sectionID)
+	m.setSidebarCollapsed(sectionID, !m.sidebarCollapsed[sectionID])
+	m.sidebarHoverSectionID = sectionID
+}
+
+func (m *Model) handleMouseMotion(msg tea.MouseMotionMsg) {
+	if m.showShortcuts {
+		m.sidebarHoverSectionID = ""
+		return
+	}
+
+	sectionID, ok := m.sidebarSectionAtMouse(msg.Mouse())
+	if !ok {
+		m.sidebarHoverSectionID = ""
+		return
+	}
+	m.sidebarHoverSectionID = sectionID
+}
+
+func (m *Model) sidebarSectionAtMouse(mouse tea.Mouse) (string, bool) {
+	sidebarX, sidebarY, sidebarWidth, sidebarHeight, ok := m.sidebarBounds()
+	if !ok {
+		return "", false
+	}
+
+	if mouse.X < sidebarX || mouse.X >= sidebarX+sidebarWidth || mouse.Y < sidebarY || mouse.Y >= sidebarY+sidebarHeight {
+		return "", false
+	}
+
+	row := mouse.Y - sidebarY
+	return m.sidebarSectionIDAtRow(row)
+}
+
+func (m *Model) sidebarBounds() (x, y, width, height int, ok bool) {
+	chatPanelWidth, _, sidebarWidth := m.layoutDimensions()
+	if sidebarWidth <= 0 {
+		return 0, 0, 0, 0, false
+	}
+	return chatPanelWidth + sidebarGapWidth, 1, sidebarWidth, m.chatHeight(), true
+}
+
+func (m *Model) setSidebarFocusBySectionID(sectionID string) {
+	target := strings.TrimSpace(sectionID)
+	if target == "" {
+		return
+	}
+
+	order := m.sidebarSectionOrder()
+	for idx, current := range order {
+		if current == target {
+			m.sidebarFocus = idx
+			return
+		}
+	}
+}
+
+// SidebarUIState returns the current sidebar UI state for persistence.
+func (m *Model) SidebarUIState() UIState {
+	return normalizeUIState(UIState{
+		SidebarFocus:     m.sidebarFocus,
+		SidebarCollapsed: m.sidebarCollapsed,
+	})
+}
+
+func (m *Model) applyInitialUIState(state UIState) {
+	normalized := normalizeUIState(state)
+	m.sidebarFocus = normalized.SidebarFocus
+	m.sidebarCollapsed = normalized.SidebarCollapsed
+}
+
 func isShortcutOverlayToggleKey(msg tea.KeyPressMsg) bool {
 	text := strings.TrimSpace(msg.Key().Text)
 	return text == "?" || msg.String() == "?"
+}
+
+func defaultSidebarCollapsedState() map[string]bool {
+	return map[string]bool{
+		sidebarSectionSession: false,
+		sidebarSectionRuntime: false,
+		sidebarSectionTools:   false,
+		sidebarSectionKeys:    false,
+	}
+}
+
+func normalizeUIState(state UIState) UIState {
+	order := []string{
+		sidebarSectionSession,
+		sidebarSectionRuntime,
+		sidebarSectionTools,
+		sidebarSectionKeys,
+	}
+
+	collapsed := defaultSidebarCollapsedState()
+	if state.SidebarCollapsed != nil {
+		for _, sectionID := range order {
+			if value, ok := state.SidebarCollapsed[sectionID]; ok {
+				collapsed[sectionID] = value
+			}
+		}
+	}
+
+	focus := state.SidebarFocus
+	if len(order) > 0 {
+		focus = focus % len(order)
+		if focus < 0 {
+			focus += len(order)
+		}
+	} else {
+		focus = 0
+	}
+
+	return UIState{
+		SidebarFocus:     focus,
+		SidebarCollapsed: collapsed,
+	}
 }
 
 func defaultThinkingPhrases() []string {

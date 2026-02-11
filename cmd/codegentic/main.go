@@ -339,15 +339,20 @@ func (a *app) handleChat(ctx context.Context, input contracts.ChatInput) error {
 		return nil
 	}
 
-	model := tui.NewModel(tui.Options{
+	options := tui.Options{
 		AppName:     cfg.AppName,
 		ModelName:   cfg.ModelName,
 		SessionName: cfg.SessionName,
 		Loop:        loop,
-	})
+	}
+	if initialUI, ok, err := tui.LoadUIState(cfg.SessionName); err == nil && ok {
+		options.InitialUI = initialUI
+	}
+	model := tui.NewModel(options)
 	if err := a.container.ProgramRunner.Run(model); err != nil {
 		return withExitCode(1, fmt.Errorf("run tui: %w", err))
 	}
+	_ = tui.SaveUIState(cfg.SessionName, model.SidebarUIState())
 
 	return nil
 }

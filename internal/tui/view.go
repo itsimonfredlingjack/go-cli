@@ -179,6 +179,7 @@ func (m *Model) renderSidebar(width int, height int) string {
 func (m *Model) sidebarLines() []string {
 	lines := make([]string, 0, 24)
 	focused := m.sidebarFocusedSectionID()
+	hovered := strings.TrimSpace(m.sidebarHoverSectionID)
 	appendSection := func(section sidebarSection) {
 		if len(lines) > 0 {
 			lines = append(lines, "")
@@ -196,6 +197,9 @@ func (m *Model) sidebarLines() []string {
 			prefix = "❯ "
 			titleStyle = m.theme.UserLabel
 		}
+		if hovered == section.ID {
+			titleStyle = titleStyle.Underline(true)
+		}
 
 		lines = append(lines, titleStyle.Render(prefix+marker+" "+section.Title))
 		if collapsed {
@@ -204,11 +208,19 @@ func (m *Model) sidebarLines() []string {
 		lines = append(lines, section.Body...)
 	}
 
+	for _, section := range m.sidebarSections() {
+		appendSection(section)
+	}
+
+	return lines
+}
+
+func (m *Model) sidebarSections() []sidebarSection {
 	event := strings.TrimSpace(m.lastEvent)
 	if event == "" {
 		event = "ready"
 	}
-	sections := []sidebarSection{
+	return []sidebarSection{
 		{
 			ID:    sidebarSectionSession,
 			Title: "SESSION",
@@ -244,12 +256,55 @@ func (m *Model) sidebarLines() []string {
 			},
 		},
 	}
+}
 
-	for _, section := range sections {
-		appendSection(section)
+func (m *Model) sidebarSectionIDAtRow(row int) (string, bool) {
+	if row < 0 {
+		return "", false
 	}
 
-	return lines
+	currentRow := 0
+	for index, section := range m.sidebarSections() {
+		if index > 0 {
+			currentRow++ // blank separator line
+		}
+		if currentRow == row {
+			return section.ID, true
+		}
+
+		currentRow++ // header line
+		if m.sidebarCollapsed[section.ID] {
+			continue
+		}
+		currentRow += len(section.Body)
+	}
+
+	return "", false
+}
+
+func (m *Model) sidebarHeaderRow(sectionID string) (int, bool) {
+	target := strings.TrimSpace(sectionID)
+	if target == "" {
+		return 0, false
+	}
+
+	currentRow := 0
+	for index, section := range m.sidebarSections() {
+		if index > 0 {
+			currentRow++
+		}
+		if section.ID == target {
+			return currentRow, true
+		}
+
+		currentRow++
+		if m.sidebarCollapsed[section.ID] {
+			continue
+		}
+		currentRow += len(section.Body)
+	}
+
+	return 0, false
 }
 
 func (m *Model) sidebarToolLines() []string {

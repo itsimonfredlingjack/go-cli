@@ -241,3 +241,18 @@ func TestWhenProviderRequiresApiKeyEnvItShouldPopulateDefaultEnvKey(t *testing.T
 		t.Fatalf("expected default provider api key env OPENAI_API_KEY, got %q", cfg.ProviderAPIKeyEnv)
 	}
 }
+
+func TestWhenUserStatePathIsRequestedItShouldPointToHomeCodegenticFile(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("HOME", tempDir)
+
+	path, err := UserStatePath()
+	if err != nil {
+		t.Fatalf("user state path: %v", err)
+	}
+
+	expected := filepath.Join(tempDir, ".codegentic", "ui_state.json")
+	if path != expected {
+		t.Fatalf("expected %q, got %q", expected, path)
+	}
+}

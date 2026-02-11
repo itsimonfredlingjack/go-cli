@@ -134,3 +134,38 @@ func TestWhenShortcutsOverlayIsRenderedItShouldContainLegendAndCloseHint(t *test
 		t.Fatalf("expected sidebar shortcuts in overlay, got %q", plain)
 	}
 }
+
+func TestWhenSidebarHeaderRowsAreRequestedItShouldMapToExpectedSectionOrder(t *testing.T) {
+	model := NewModel(Options{RandomSeed: 1})
+
+	sessionRow, ok := model.sidebarHeaderRow(sidebarSectionSession)
+	if !ok || sessionRow != 0 {
+		t.Fatalf("expected session header at row 0, got row=%d ok=%t", sessionRow, ok)
+	}
+
+	runtimeRow, ok := model.sidebarHeaderRow(sidebarSectionRuntime)
+	if !ok || runtimeRow != 5 {
+		t.Fatalf("expected runtime header at row 5, got row=%d ok=%t", runtimeRow, ok)
+	}
+
+	toolsRow, ok := model.sidebarHeaderRow(sidebarSectionTools)
+	if !ok || toolsRow != 11 {
+		t.Fatalf("expected tools header at row 11, got row=%d ok=%t", toolsRow, ok)
+	}
+
+	keysRow, ok := model.sidebarHeaderRow(sidebarSectionKeys)
+	if !ok || keysRow != 14 {
+		t.Fatalf("expected keys header at row 14, got row=%d ok=%t", keysRow, ok)
+	}
+}
+
+func TestWhenSidebarRowPointsToBodyItShouldNotResolveASectionHeader(t *testing.T) {
+	model := NewModel(Options{RandomSeed: 1})
+
+	if id, ok := model.sidebarSectionIDAtRow(1); ok {
+		t.Fatalf("expected body row to not resolve section header, got %q", id)
+	}
+	if id, ok := model.sidebarSectionIDAtRow(-1); ok {
+		t.Fatalf("expected negative row to not resolve section header, got %q", id)
+	}
+}

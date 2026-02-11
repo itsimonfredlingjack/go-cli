@@ -289,6 +289,93 @@ func TestWhenShortcutsOverlayIsOpenItShouldIgnoreTypingAndCloseOnEscape(t *testi
 	}
 }
 
+func TestWhenSidebarHeaderIsClickedItShouldFocusSectionAndToggleCollapsedState(t *testing.T) {
+	model := NewModel(Options{RandomSeed: 1})
+	model.width = 140
+	model.height = 24
+
+	sidebarX, sidebarY, _, _, ok := model.sidebarBounds()
+	if !ok {
+		t.Fatalf("expected sidebar bounds in wide mode")
+	}
+	runtimeHeaderRow, ok := model.sidebarHeaderRow(sidebarSectionRuntime)
+	if !ok {
+		t.Fatalf("expected runtime header row")
+	}
+
+	model.Update(tea.MouseClickMsg{
+		X:      sidebarX + 2,
+		Y:      sidebarY + runtimeHeaderRow,
+		Button: tea.MouseLeft,
+	})
+	if got := model.sidebarFocusedSectionID(); got != sidebarSectionRuntime {
+		t.Fatalf("expected focus on runtime after click, got %q", got)
+	}
+	if !model.sidebarCollapsed[sidebarSectionRuntime] {
+		t.Fatalf("expected runtime to collapse on first click")
+	}
+
+	model.Update(tea.MouseClickMsg{
+		X:      sidebarX + 2,
+		Y:      sidebarY + runtimeHeaderRow,
+		Button: tea.MouseLeft,
+	})
+	if model.sidebarCollapsed[sidebarSectionRuntime] {
+		t.Fatalf("expected runtime to expand on second click")
+	}
+}
+
+func TestWhenSidebarHeaderIsClickedInNarrowModeItShouldDoNothing(t *testing.T) {
+	model := NewModel(Options{RandomSeed: 1})
+	model.width = 96
+	model.height = 24
+
+	model.Update(tea.MouseClickMsg{
+		X:      10,
+		Y:      2,
+		Button: tea.MouseLeft,
+	})
+	if got := model.sidebarFocusedSectionID(); got != sidebarSectionSession {
+		t.Fatalf("expected focus to remain session in narrow mode, got %q", got)
+	}
+	if model.sidebarCollapsed[sidebarSectionSession] {
+		t.Fatalf("expected session collapse state unchanged in narrow mode")
+	}
+}
+
+func TestWhenMouseMovesAcrossSidebarHeadersItShouldTrackAndClearHoverState(t *testing.T) {
+	model := NewModel(Options{RandomSeed: 1})
+	model.width = 140
+	model.height = 24
+
+	sidebarX, sidebarY, _, _, ok := model.sidebarBounds()
+	if !ok {
+		t.Fatalf("expected sidebar bounds in wide mode")
+	}
+	toolsHeaderRow, ok := model.sidebarHeaderRow(sidebarSectionTools)
+	if !ok {
+		t.Fatalf("expected tools header row")
+	}
+
+	model.Update(tea.MouseMotionMsg{
+		X:      sidebarX + 2,
+		Y:      sidebarY + toolsHeaderRow,
+		Button: tea.MouseNone,
+	})
+	if model.sidebarHoverSectionID != sidebarSectionTools {
+		t.Fatalf("expected tools hover state, got %q", model.sidebarHoverSectionID)
+	}
+
+	model.Update(tea.MouseMotionMsg{
+		X:      0,
+		Y:      0,
+		Button: tea.MouseNone,
+	})
+	if model.sidebarHoverSectionID != "" {
+		t.Fatalf("expected hover state to clear outside sidebar, got %q", model.sidebarHoverSectionID)
+	}
+}
+
 func TestWhenTextChunksArriveItShouldGrowSingleAssistantMessage(t *testing.T) {
 	streamEvents := make(chan agent.Event, 5)
 	streamEvents <- agent.Event{Kind: agent.EventThinking, Content: "Reasoning"}
@@ -432,5 +519,44 @@ func TestWhenIndicatorsRenderItShouldUseDifferentIdleAndStreamingGlyphs(t *testi
 	}
 	if idle == busy {
 		t.Fatalf("expected different idle and busy indicators")
+	}
+}
+
+func TestWhenModelReceivesInitialUIStateItShouldApplyNormalizedSidebarValues(t *testing.T) {
+	model := NewModel(Options{
+		RandomSeed: 1,
+		InitialUI: UIState{
+			SidebarFocus: 6,
+			SidebarCollapsed: map[string]bool{
+				sidebarSectionRuntime: true,
+				"unknown":             true,
+			},
+		},
+	})
+
+	state := model.SidebarUIState()
+	if state.SidebarFocus != 2 {
+		t.Fatalf("expected normalized focus 2, got %d", state.SidebarFocus)
+	}
+	if !state.SidebarCollapsed[sidebarSectionRuntime] {
+		t.Fatalf("expected runtime section collapsed from initial state")
+	}
+	if state.SidebarCollapsed[sidebarSectionSession] {
+		t.Fatalf("expected session section to remain expanded")
+	}
+	if _, ok := state.SidebarCollapsed["unknown"]; ok {
+		t.Fatalf("expected unknown section key to be discarded")
+	}
+}
+
+func TestWhenSidebarUIStateIsReturnedItShouldProvideDefensiveCopy(t *testing.T) {
+	model := NewModel(Options{RandomSeed: 1})
+
+	state := model.SidebarUIState()
+	state.SidebarCollapsed[sidebarSectionRuntime] = true
+
+	again := model.SidebarUIState()
+	if again.SidebarCollapsed[sidebarSectionRuntime] {
+		t.Fatalf("expected model state to be unchanged by external mutation")
 	}
 }
