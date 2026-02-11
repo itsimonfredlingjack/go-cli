@@ -32,15 +32,15 @@ func TestWhenAssistantMessageContainsMarkdownItShouldRenderWithoutLayoutBreaks(t
 			t.Fatalf("expected line width <= 42, got %d in %q", lipgloss.Width(line), line)
 		}
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "|" {
+		if trimmed == "│" {
 			t.Fatalf("expected no empty border row, got %q", line)
 		}
-		if strings.HasPrefix(trimmed, "|") {
+		if strings.Contains(trimmed, "│") || strings.Contains(trimmed, "╭") || strings.Contains(trimmed, "╰") {
 			foundBorder = true
 		}
 	}
 	if !foundBorder {
-		t.Fatalf("expected assistant message with left border")
+		t.Fatalf("expected assistant message with rounded border")
 	}
 }
 
@@ -56,7 +56,7 @@ func TestWhenUserMessageContainsBlankLinesItShouldNotRenderEmptyBorderRows(t *te
 
 	lines := strings.Split(rendered, "\n")
 	for _, line := range lines {
-		if strings.TrimSpace(line) == "|" {
+		if strings.TrimSpace(line) == "│" {
 			t.Fatalf("expected no empty border row, got %q", line)
 		}
 	}
@@ -83,7 +83,7 @@ func TestWhenUserMessageIsRenderedItShouldRightAlignWithinWidth(t *testing.T) {
 			t.Fatalf("expected line width <= 80, got %d in %q", lipgloss.Width(plain), plain)
 		}
 		leadingSpaces := len(plain) - len(strings.TrimLeft(plain, " "))
-		if strings.Contains(plain, "|") && leadingSpaces > 2 {
+		if (strings.Contains(plain, "│") || strings.Contains(plain, "╭") || strings.Contains(plain, "╰")) && leadingSpaces > 2 {
 			foundRightShift = true
 		}
 	}

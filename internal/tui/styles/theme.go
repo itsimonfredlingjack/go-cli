@@ -116,8 +116,10 @@ func NewTheme() Theme {
 			BorderTop(true).
 			BorderLeft(true).
 			BorderBottom(true).
+			BorderRight(true).
 			BorderForeground(border).
-			BorderTopForeground(border),
+			BorderTopForeground(border).
+			Padding(0, 1),
 		InputPlaceholder: lipgloss.NewStyle().
 			Inherit(canvas).
 			Foreground(textMuted),
@@ -125,7 +127,10 @@ func NewTheme() Theme {
 			Inherit(canvas).
 			Foreground(textMuted).
 			Padding(0, 1).
-			Faint(true),
+			Faint(true).
+			BorderStyle(lipgloss.NormalBorder()).
+			BorderTop(true).
+			BorderTopForeground(border),
 		User: lipgloss.NewStyle().
 			Inherit(canvas).
 			Foreground(text),

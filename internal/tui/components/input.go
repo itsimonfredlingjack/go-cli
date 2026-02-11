@@ -30,7 +30,18 @@ func RenderInput(input string, indicator string, streaming bool, width int, them
 	default:
 		textStyle = theme.User
 	}
-	text := textStyle.Render(textValue)
-	line := lipgloss.JoinHorizontal(lipgloss.Top, sp, prompt, sp, text)
+	cursor := ""
+	if !streaming {
+		cursor = theme.UserLabel.Render("▎")
+	}
+	var line string
+	if !streaming && strings.TrimSpace(input) == "" {
+		// Empty: prompt + cursor, then placeholder after
+		text := textStyle.Render(textValue)
+		line = lipgloss.JoinHorizontal(lipgloss.Top, sp, prompt, sp, cursor, sp, text)
+	} else {
+		text := textStyle.Render(textValue)
+		line = lipgloss.JoinHorizontal(lipgloss.Top, sp, prompt, sp, text, cursor)
+	}
 	return theme.InputFocused.Width(width).MaxWidth(width).Render(line)
 }

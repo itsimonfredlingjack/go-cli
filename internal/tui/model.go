@@ -626,7 +626,8 @@ func (m *Model) maxScroll() int {
 }
 
 func (m *Model) chatHeight() int {
-	h := m.height - 3
+	// header(2) + input border box(3) + help with top border(2) = 7 non-chat lines
+	h := m.height - 7
 	if h < 1 {
 		return 1
 	}

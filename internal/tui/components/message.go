@@ -106,7 +106,7 @@ func (r MessageRenderer) renderUser(msg Message, width int) string {
 		r.theme.SystemLabel.Render(timestamp(msg.Timestamp)),
 	)
 	body := r.theme.User.Render(strings.TrimSpace(msg.Content))
-	block := renderWithBorder(r.theme.Canvas, r.theme.UserBorder, joinBody(head, body), bubbleWidth)
+	block := renderWithBorder(r.theme.UserBorder, joinBody(head, body), bubbleWidth)
 	return placeBlock(contentWidth, lipgloss.Right, block)
 }
 
@@ -127,7 +127,7 @@ func (r MessageRenderer) renderAssistant(msg Message, width int) string {
 		r.theme.SystemLabel.Render(timestamp(msg.Timestamp)),
 	)
 	body := r.theme.Assistant.Render(content)
-	block := renderWithBorder(r.theme.Canvas, r.theme.AssistantBorder, joinBody(head, body), bubbleWidth)
+	block := renderWithBorder(r.theme.AssistantBorder, joinBody(head, body), bubbleWidth)
 	return placeBlock(contentWidth, lipgloss.Left, block)
 }
 
@@ -315,47 +315,15 @@ func validToolName(value string) bool {
 	return value != ""
 }
 
-func renderWithBorder(padStyle, borderStyle lipgloss.Style, body string, width int) string {
-	bodyLines := compactBorderBodyLines(body)
-	borderLines := make([]string, 0, len(bodyLines))
-	for range bodyLines {
-		borderLines = append(borderLines, "|")
-	}
-
-	line := lipgloss.JoinHorizontal(
-		lipgloss.Top,
-		padStyle.Render(" "),
-		borderStyle.Render(strings.Join(borderLines, "\n")),
-		padStyle.Render(" "),
-		strings.Join(bodyLines, "\n"),
-	)
-	return lipgloss.NewStyle().MaxWidth(max(1, width)).Render(line)
+func renderWithBorder(borderStyle lipgloss.Style, body string, width int) string {
+	box := lipgloss.NewStyle().
+		BorderStyle(lipgloss.RoundedBorder()).
+		BorderForeground(borderStyle.GetForeground()).
+		Padding(0, 1).
+		MaxWidth(max(1, width))
+	return box.Render(body)
 }
 
-func compactBorderBodyLines(body string) []string {
-	lines := strings.Split(body, "\n")
-	start := 0
-	for start < len(lines) && strings.TrimSpace(lines[start]) == "" {
-		start++
-	}
-
-	end := len(lines)
-	for end > start && strings.TrimSpace(lines[end-1]) == "" {
-		end--
-	}
-
-	trimmed := make([]string, 0, end-start)
-	for _, line := range lines[start:end] {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		trimmed = append(trimmed, line)
-	}
-	if len(trimmed) == 0 {
-		return []string{""}
-	}
-	return trimmed
-}
 
 func joinBody(header, content string) string {
 	if strings.TrimSpace(content) == "" {
