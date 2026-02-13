@@ -31,7 +31,7 @@ type ConfigLoader interface {
 
 // ToolRegistryFactory creates a configured tool registry.
 type ToolRegistryFactory interface {
-	NewRegistry() (*tools.Registry, error)
+	NewRegistry(cfg config.Config) (*tools.Registry, error)
 }
 
 // ProviderFactory creates model providers from config.
@@ -41,7 +41,7 @@ type ProviderFactory interface {
 
 // LoopFactory creates agent loops.
 type LoopFactory interface {
-	NewLoop(cfg config.Config, registry *tools.Registry) (agent.Loop, error)
+	NewLoop(cfg config.Config, registry *tools.Registry, opts ...agent.LoopOption) (agent.Loop, error)
 }
 
 // ProgramRunner runs the interactive TUI program.
@@ -145,7 +145,7 @@ type DefaultLoopFactory struct {
 	SystemPrompt    string
 }
 
-func (f DefaultLoopFactory) NewLoop(cfg config.Config, registry *tools.Registry) (agent.Loop, error) {
+func (f DefaultLoopFactory) NewLoop(cfg config.Config, registry *tools.Registry, opts ...agent.LoopOption) (agent.Loop, error) {
 	provider, err := f.ProviderFactory.NewProvider(cfg)
 	if err != nil {
 		return nil, err
@@ -159,12 +159,8 @@ func (f DefaultLoopFactory) NewLoop(cfg config.Config, registry *tools.Registry)
 		RetryBackoff:       cfg.RetryBackoff,
 	}
 
-	return agent.NewLoop(
-		provider,
-		registry,
-		f.SystemPrompt,
-		agent.WithPolicy(policy),
-	), nil
+	allOpts := append([]agent.LoopOption{agent.WithPolicy(policy)}, opts...)
+	return agent.NewLoop(provider, registry, f.SystemPrompt, allOpts...), nil
 }
 
 // RunPrompt streams a single turn and aggregates assistant output.

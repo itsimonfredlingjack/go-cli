@@ -8,8 +8,9 @@ import (
 	"github.com/codegentic/codegentic/internal/tui/styles"
 )
 
-// RenderInput draws the one-line prompt/input area.
-func RenderInput(input string, indicator string, streaming bool, width int, theme styles.Theme) string {
+// RenderInput draws the one-line prompt/input area. When inputFocused is false (e.g. approval pending),
+// the input uses a secondary style without the focus border.
+func RenderInput(input string, indicator string, streaming bool, width int, inputFocused bool, theme styles.Theme) string {
 	sp := theme.Canvas.Render(" ")
 	prompt := theme.UserLabel.Render("YOU " + indicator + " »")
 	textValue := input
@@ -36,12 +37,15 @@ func RenderInput(input string, indicator string, streaming bool, width int, them
 	}
 	var line string
 	if !streaming && strings.TrimSpace(input) == "" {
-		// Empty: prompt + cursor, then placeholder after
 		text := textStyle.Render(textValue)
 		line = lipgloss.JoinHorizontal(lipgloss.Top, sp, prompt, sp, cursor, sp, text)
 	} else {
 		text := textStyle.Render(textValue)
 		line = lipgloss.JoinHorizontal(lipgloss.Top, sp, prompt, sp, text, cursor)
 	}
-	return theme.InputFocused.Width(width).MaxWidth(width).Render(line)
+	container := theme.Input
+	if inputFocused {
+		container = theme.InputFocused
+	}
+	return container.Width(width).MaxWidth(width).Render(line)
 }

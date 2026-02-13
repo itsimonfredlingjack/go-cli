@@ -93,6 +93,45 @@ type toolCallAccumulator struct {
 	Input strings.Builder
 }
 
+func schemaFromProvider(schema any) schemaContainer {
+	if schema == nil {
+		return schemaContainer{Type: "object", Properties: map[string]schemaField{}}
+	}
+	m, ok := schema.(map[string]any)
+	if !ok {
+		return schemaContainer{Type: "object", Properties: map[string]schemaField{}}
+	}
+	out := schemaContainer{
+		Type:       "object",
+		Properties: make(map[string]schemaField),
+	}
+	if t, ok := m["type"].(string); ok && t != "" {
+		out.Type = t
+	}
+	if p, ok := m["properties"].(map[string]any); ok {
+		for k, v := range p {
+			f := schemaField{Type: "string"}
+			if vm, ok := v.(map[string]any); ok {
+				if vt, ok := vm["type"].(string); ok {
+					f.Type = vt
+				}
+				if vd, ok := vm["description"].(string); ok {
+					f.Description = vd
+				}
+			}
+			out.Properties[k] = f
+		}
+	}
+	if r, ok := m["required"].([]any); ok {
+		for _, v := range r {
+			if s, ok := v.(string); ok {
+				out.Required = append(out.Required, s)
+			}
+		}
+	}
+	return out
+}
+
 func buildChatCompletionsRequest(req providers.Request, configuredModel string) (chatCompletionsRequest, error) {
 	model := strings.TrimSpace(configuredModel)
 	if model == "" {
@@ -170,15 +209,13 @@ func buildChatCompletionsRequest(req providers.Request, configuredModel string) 
 		if name == "" {
 			continue
 		}
+		params := schemaFromProvider(tool.InputSchema)
 		tools = append(tools, chatTool{
 			Type: "function",
 			Function: chatFunction{
 				Name:        name,
 				Description: strings.TrimSpace(tool.Description),
-				Parameters: schemaContainer{
-					Type:       "object",
-					Properties: map[string]schemaField{},
-				},
+				Parameters:  params,
 			},
 		})
 	}

@@ -17,8 +17,9 @@ go build ./cmd/codegentic
 ## Commands
 
 ```bash
-codegentic chat [--prompt "hello"] [--timeout 5s]
+codegentic chat [--prompt "hello"] [--timeout 5s] [--auto-approve]
 codegentic config show
+codegentic doctor          # environment and config self-diagnosis
 codegentic version
 codegentic completion [bash|zsh|fish|powershell]
 ```
@@ -107,6 +108,14 @@ provider_max_retries = 2
 tool_max_retries = 2
 retry_backoff = "200ms"
 ```
+
+## Error contract
+
+Exit codes: 0 (success), 1 (runtime error), 2 (usage/validation error). See [docs/ERROR-CONTRACT.md](docs/ERROR-CONTRACT.md).
+
+## Tooling
+
+Built-in tools: `read_file`, `write_file`, `echo_tool`. Shell and net are out of scope. See [docs/TOOLING-SCOPE.md](docs/TOOLING-SCOPE.md).
 
 ## Verify locally
 

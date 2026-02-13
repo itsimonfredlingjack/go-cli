@@ -3,82 +3,91 @@ package components
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/codegentic/codegentic/internal/tui/styles"
 )
 
-// RenderHeader builds the one-line top status.
-func RenderHeader(appName, modelName, sessionName, state, activeTool, event string, tokenTotal int, width int, theme styles.Theme) string {
+const (
+	HeaderMaxProviderLen = 14
+	HeaderMaxModelLen    = 16
+)
+
+// RenderHeader builds a two-line header: Line 1 = brand + state chip; Line 2 = compact uppercase chips (MODE PROVIDER MODEL SKILLS AUTO TOKENS).
+func RenderHeader(appName, modelName, sessionName, providerName, state, activeTool, event string, tokenTotal int, width int, autoApprove bool, skillCount int, theme styles.Theme) string {
 	if state == "" {
 		state = "idle"
 	}
 
-	sp := theme.Canvas.Render(" ")
-	stateChip := statusStyle(state, theme).Render(stateLabel(state, width))
+	// Line 1: Brand + state chip only
+	stateLabel := headerStateLabel(state)
+	stateChip := statusStyle(state, theme).Render(stateLabel)
 	app := theme.HeaderApp.Render(appName)
-	left := lipgloss.JoinHorizontal(lipgloss.Top, app, sp, stateChip)
+	line1 := lipgloss.JoinHorizontal(lipgloss.Top, app, theme.Canvas.Render("  "), stateChip)
+	line1 = theme.Header.Width(width).MaxWidth(width).Render(TruncateLine(line1, width))
 
-	metaParts := metaPartsForWidth(state, activeTool, event, modelName, sessionName, tokenTotal, width)
-	meta := theme.HeaderMeta.Render(strings.Join(metaParts, " · "))
+	// Line 2: MODE mock PROVIDER mock MODEL placeholder… SKILLS 0 AUTO off TOKENS 0 (uppercase labels, hard truncation)
+	line2Parts := line2Chips(providerName, modelName, skillCount, autoApprove, tokenTotal, state)
+	line2 := theme.HeaderMeta.Render(strings.Join(line2Parts, " "))
+	line2 = theme.Header.Width(width).MaxWidth(width).Render(TruncateLine(line2, width))
 
-	line := lipgloss.JoinHorizontal(lipgloss.Top, left, sp, theme.HeaderMeta.Render("·"), sp, meta)
-	return theme.Header.Width(width).MaxWidth(width).Render(TruncateLine(line, width))
+	return lipgloss.JoinVertical(lipgloss.Left, line1, line2)
 }
 
-func stateLabel(state string, width int) string {
-	upper := strings.ToUpper(strings.TrimSpace(state))
-	if width >= 52 {
-		return upper
+func truncateStr(s string, maxLen int) string {
+	if maxLen <= 0 || utf8.RuneCountInString(s) <= maxLen {
+		return s
 	}
-
-	switch state {
-	case "thinking":
-		return "THINK"
-	case "tool-running":
-		return "RUN"
-	case "error":
-		return "ERR"
-	default:
-		return "IDLE"
+	runes := []rune(s)
+	if len(runes) <= maxLen {
+		return s
 	}
+	return string(runes[:max(0, maxLen-3)]) + "..."
 }
 
-func metaPartsForWidth(state, activeTool, event, modelName, sessionName string, tokenTotal, width int) []string {
-	if width < 36 {
-		return []string{fmt.Sprintf("tok:%s", formatTokenCount(tokenTotal))}
+func line2Chips(providerName, modelName string, skillCount int, autoApprove bool, tokenTotal int, state string) []string {
+	mode := providerName
+	if strings.ToLower(strings.TrimSpace(providerName)) == "mock" {
+		mode = "mock"
 	}
+	provider := truncateStr(providerName, HeaderMaxProviderLen)
+	model := truncateStr(modelName, HeaderMaxModelLen)
 
-	if width < 64 {
-		parts := []string{
-			fmt.Sprintf("tok:%s", formatTokenCount(tokenTotal)),
-			fmt.Sprintf("m:%s", modelName),
-		}
-		if state == "thinking" || state == "tool-running" {
-			parts = append([]string{"Esc cancel"}, parts...)
-		}
-		return parts
+	parts := []string{
+		"MODE", mode,
+		"PROVIDER", provider,
+		"MODEL", model,
+		"SKILLS", fmt.Sprintf("%d", skillCount),
+		"AUTO",
 	}
-
-	parts := make([]string, 0, 4)
+	if autoApprove {
+		parts = append(parts, "on")
+	} else {
+		parts = append(parts, "off")
+	}
+	parts = append(parts, "TOKENS", formatTokenCount(tokenTotal))
 	if state == "thinking" || state == "tool-running" {
-		parts = append(parts, "Busy, press Esc to cancel")
+		parts = append(parts, "·", "Esc cancel")
 	}
-	if strings.TrimSpace(event) != "" {
-		eventText := strings.TrimSpace(event)
-		if activeTool != "" {
-			eventText = fmt.Sprintf("%s (%s)", eventText, strings.TrimSpace(activeTool))
-		}
-		parts = append(parts, eventText)
+	if state == "awaiting-approval" {
+		parts = append(parts, "·", "y/n")
 	}
-	parts = append(
-		parts,
-		fmt.Sprintf("model:%s", modelName),
-		fmt.Sprintf("session:%s", sessionName),
-		fmt.Sprintf("tokens %s", formatTokenCount(tokenTotal)),
-	)
 	return parts
+}
+
+func headerStateLabel(state string) string {
+	switch state {
+	case "thinking", "tool-running":
+		return "[RUNNING]"
+	case "awaiting-approval":
+		return "[WAITING APPROVAL]"
+	case "error":
+		return "[ERROR]"
+	default:
+		return "[IDLE]"
+	}
 }
 
 func formatTokenCount(count int) string {
@@ -101,6 +110,8 @@ func statusStyle(state string, theme styles.Theme) lipgloss.Style {
 	case "thinking":
 		return theme.HeaderStatusThinking
 	case "tool-running":
+		return theme.HeaderStatusRunning
+	case "awaiting-approval":
 		return theme.HeaderStatusRunning
 	case "error":
 		return theme.HeaderStatusError

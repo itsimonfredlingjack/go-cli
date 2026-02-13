@@ -2,7 +2,10 @@ package anthropic
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -11,7 +14,7 @@ import (
 )
 
 func TestWhenApiKeyIsMissingItShouldReturnAuthErrorOnStream(t *testing.T) {
-	provider := NewProvider(Options{APIKey: "", Delay: 1 * time.Millisecond})
+	provider := NewProvider(Options{APIKey: ""})
 
 	_, err := provider.Stream(context.Background(), providers.Request{
 		Messages: []providers.Message{{Role: "user", Content: "hello"}},
@@ -25,7 +28,7 @@ func TestWhenApiKeyIsMissingItShouldReturnAuthErrorOnStream(t *testing.T) {
 }
 
 func TestWhenRequestHasNoMessagesItShouldReturnPermanentErrorOnStream(t *testing.T) {
-	provider := NewProvider(Options{APIKey: "test-key", Delay: 1 * time.Millisecond})
+	provider := NewProvider(Options{APIKey: "test-key"})
 
 	_, err := provider.Stream(context.Background(), providers.Request{})
 	if err == nil {
@@ -36,148 +39,121 @@ func TestWhenRequestHasNoMessagesItShouldReturnPermanentErrorOnStream(t *testing
 	}
 }
 
-func TestWhenBuildingMessagesRequestItShouldMapSystemAndMessages(t *testing.T) {
-	req := providers.Request{
-		SystemPrompt: "  system prompt  ",
-		Messages: []providers.Message{
-			{Role: "user", Content: "hello"},
-			{Role: "assistant", Content: "world"},
-		},
-	}
+func TestWhenAnthropicStreamsTextItShouldEmitTextChunks(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"content\":[]}}\n\n")
+		io.WriteString(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+		io.WriteString(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n")
+		io.WriteString(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"!\"}}\n\n")
+		io.WriteString(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+		io.WriteString(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n")
+		io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer server.Close()
 
-	out, err := buildMessagesRequest(req)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-	if out.Model != "claude-3-5-sonnet-latest" {
-		t.Fatalf("expected model claude-3-5-sonnet-latest, got %q", out.Model)
-	}
-	if out.System != "system prompt" {
-		t.Fatalf("expected trimmed system prompt, got %q", out.System)
-	}
-	if len(out.Messages) != 2 {
-		t.Fatalf("expected 2 messages, got %d", len(out.Messages))
-	}
-	if out.Messages[0].Role != "user" || out.Messages[0].Content != "hello" {
-		t.Fatalf("unexpected first message: %+v", out.Messages[0])
-	}
-	if out.Messages[1].Role != "assistant" || out.Messages[1].Content != "world" {
-		t.Fatalf("unexpected second message: %+v", out.Messages[1])
-	}
-}
-
-func TestWhenCompleteReceivesTextChunksItShouldAggregateResponse(t *testing.T) {
-	provider := NewProvider(Options{APIKey: "test-key", Delay: 1 * time.Millisecond})
-	provider.delegate = stubProvider{
-		streamFn: func(_ context.Context, _ providers.Request) (<-chan providers.StreamEvent, error) {
-			out := make(chan providers.StreamEvent, 3)
-			out <- providers.StreamEvent{Kind: providers.EventTextChunk, Text: "hel"}
-			out <- providers.StreamEvent{Kind: providers.EventTextChunk, Text: "lo"}
-			out <- providers.StreamEvent{Kind: providers.EventDone}
-			close(out)
-			return out, nil
-		},
-	}
-
-	resp, err := provider.Complete(context.Background(), providers.Request{
-		Messages: []providers.Message{{Role: "user", Content: "hello"}},
+	provider := NewProvider(Options{
+		APIKey:  "test-key",
+		BaseURL: server.URL,
 	})
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-	if resp.Content != "hello" {
-		t.Fatalf("expected aggregated content hello, got %q", resp.Content)
-	}
-}
-
-func TestWhenCompleteReceivesErrorEventItShouldReturnError(t *testing.T) {
-	provider := NewProvider(Options{APIKey: "test-key", Delay: 1 * time.Millisecond})
-	provider.delegate = stubProvider{
-		streamFn: func(_ context.Context, _ providers.Request) (<-chan providers.StreamEvent, error) {
-			out := make(chan providers.StreamEvent, 2)
-			out <- providers.StreamEvent{Kind: providers.EventError, Text: "anthropic failed"}
-			out <- providers.StreamEvent{Kind: providers.EventDone}
-			close(out)
-			return out, nil
-		},
-	}
-
-	_, err := provider.Complete(context.Background(), providers.Request{
-		Messages: []providers.Message{{Role: "user", Content: "hello"}},
-	})
-	if err == nil {
-		t.Fatalf("expected error")
-	}
-	if !strings.Contains(err.Error(), "anthropic failed") {
-		t.Fatalf("expected surfaced stream error, got %v", err)
-	}
-}
-
-func TestWhenDelegateClosesWithoutTerminalEventItShouldEmitDoneViaStreamContract(t *testing.T) {
-	provider := NewProvider(Options{APIKey: "test-key", Delay: 1 * time.Millisecond})
-	provider.delegate = stubProvider{
-		streamFn: func(_ context.Context, _ providers.Request) (<-chan providers.StreamEvent, error) {
-			out := make(chan providers.StreamEvent, 1)
-			out <- providers.StreamEvent{Kind: providers.EventThinking, Text: "thinking"}
-			close(out)
-			return out, nil
-		},
-	}
 
 	stream, err := provider.Stream(context.Background(), providers.Request{
-		Messages: []providers.Message{{Role: "user", Content: "hello"}},
+		Messages: []providers.Message{{Role: "user", Content: "hi"}},
 	})
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
 
-	events := collectEvents(stream)
-	if len(events) != 2 {
-		t.Fatalf("expected 2 events, got %d", len(events))
-	}
-	if events[0].Kind != providers.EventThinking {
-		t.Fatalf("expected first event thinking, got %s", events[0].Kind)
-	}
-	if events[1].Kind != providers.EventDone {
-		t.Fatalf("expected terminal done event, got %s", events[1].Kind)
+	text := collectStreamText(stream)
+	if text != "Hello!" {
+		t.Fatalf("expected Hello!, got %q", text)
 	}
 }
 
-func TestWhenDelegateReturnsErrorItShouldSurfaceErrorFromStream(t *testing.T) {
-	provider := NewProvider(Options{APIKey: "test-key", Delay: 1 * time.Millisecond})
-	provider.delegate = stubProvider{
-		streamFn: func(_ context.Context, _ providers.Request) (<-chan providers.StreamEvent, error) {
-			return nil, providers.MarkUnavailable(errors.New("upstream unavailable"))
-		},
+func TestWhenAnthropicReturnsErrorEventItShouldEmitError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		io.WriteString(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n")
+	}))
+	defer server.Close()
+
+	provider := NewProvider(Options{
+		APIKey:  "test-key",
+		BaseURL: server.URL,
+	})
+
+	stream, err := provider.Stream(context.Background(), providers.Request{
+		Messages: []providers.Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("expected no error from Stream(), got %v", err)
 	}
 
+	events := collectStreamEvents(stream)
+	if len(events) == 0 {
+		t.Fatalf("expected at least one event")
+	}
+	last := events[len(events)-1]
+	if last.Kind != providers.EventError {
+		t.Fatalf("expected EventError, got %s", last.Kind)
+	}
+	if !strings.Contains(last.Text, "Overloaded") {
+		t.Fatalf("expected Overloaded in error, got %q", last.Text)
+	}
+}
+
+func TestWhenAnthropicReturns401ItShouldReturnAuthError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"error": map[string]string{"message": "Invalid API key"},
+		})
+	}))
+	defer server.Close()
+
+	provider := NewProvider(Options{APIKey: "bad-key", BaseURL: server.URL})
+
 	_, err := provider.Stream(context.Background(), providers.Request{
-		Messages: []providers.Message{{Role: "user", Content: "hello"}},
+		Messages: []providers.Message{{Role: "user", Content: "hi"}},
 	})
 	if err == nil {
 		t.Fatalf("expected error")
 	}
-	if !errors.Is(err, providers.ErrUnavailable) {
-		t.Fatalf("expected unavailable tag, got %v", err)
+	if providers.ClassifyError(err) != providers.RetryClassPermanent {
+		t.Fatalf("expected permanent (auth) retry class, got %v", err)
 	}
 }
 
 func TestWhenContextIsCancelledItShouldCloseStreamPromptly(t *testing.T) {
-	provider := NewProvider(Options{APIKey: "test-key", Delay: 1 * time.Millisecond})
-	provider.delegate = stubProvider{
-		streamFn: func(ctx context.Context, _ providers.Request) (<-chan providers.StreamEvent, error) {
-			out := make(chan providers.StreamEvent)
-			go func() {
-				defer close(out)
-				<-ctx.Done()
-			}()
-			return out, nil
-		},
-	}
+	block := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\"}\n\n")
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-block
+	}))
+	defer server.Close()
+	defer close(block)
+
+	provider := NewProvider(Options{APIKey: "test-key", BaseURL: server.URL})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	stream, err := provider.Stream(ctx, providers.Request{
-		Messages: []providers.Message{{Role: "user", Content: "hello"}},
+		Messages: []providers.Message{{Role: "user", Content: "hi"}},
 	})
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
@@ -190,49 +166,54 @@ func TestWhenContextIsCancelledItShouldCloseStreamPromptly(t *testing.T) {
 		if ok {
 			t.Fatalf("expected stream to close after context cancellation")
 		}
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(2 * time.Second):
 		t.Fatalf("expected stream close after cancellation")
 	}
 }
 
-type stubProvider struct {
-	streamFn func(ctx context.Context, req providers.Request) (<-chan providers.StreamEvent, error)
-}
+func TestWhenCompleteReceivesTextChunksItShouldAggregateResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"content\":[]}}\n\n")
+		io.WriteString(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+		io.WriteString(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hel\"}}\n\n")
+		io.WriteString(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"lo\"}}\n\n")
+		io.WriteString(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+		io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer server.Close()
 
-func (s stubProvider) Name() string {
-	return "stub"
-}
+	provider := NewProvider(Options{APIKey: "test-key", BaseURL: server.URL})
 
-func (s stubProvider) Complete(ctx context.Context, req providers.Request) (providers.Response, error) {
-	stream, err := s.Stream(ctx, req)
+	resp, err := provider.Complete(context.Background(), providers.Request{
+		Messages: []providers.Message{{Role: "user", Content: "hello"}},
+	})
 	if err != nil {
-		return providers.Response{}, err
+		t.Fatalf("expected no error, got %v", err)
 	}
+	if resp.Content != "hello" {
+		t.Fatalf("expected aggregated content hello, got %q", resp.Content)
+	}
+}
 
-	var out strings.Builder
-	for event := range stream {
-		switch event.Kind {
-		case providers.EventTextChunk:
-			out.WriteString(event.Text)
-		case providers.EventError:
-			return providers.Response{}, errors.New(event.Text)
+func collectStreamText(stream <-chan providers.StreamEvent) string {
+	var b strings.Builder
+	for e := range stream {
+		if e.Kind == providers.EventTextChunk {
+			b.WriteString(e.Text)
 		}
 	}
-
-	return providers.Response{Content: out.String()}, nil
+	return b.String()
 }
 
-func (s stubProvider) Stream(ctx context.Context, req providers.Request) (<-chan providers.StreamEvent, error) {
-	if s.streamFn == nil {
-		return nil, errors.New("streamFn not configured")
+func collectStreamEvents(stream <-chan providers.StreamEvent) []providers.StreamEvent {
+	out := make([]providers.StreamEvent, 0)
+	for e := range stream {
+		out = append(out, e)
 	}
-	return s.streamFn(ctx, req)
-}
-
-func collectEvents(stream <-chan providers.StreamEvent) []providers.StreamEvent {
-	events := make([]providers.StreamEvent, 0)
-	for event := range stream {
-		events = append(events, event)
-	}
-	return events
+	return out
 }

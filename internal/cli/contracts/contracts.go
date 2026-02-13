@@ -31,8 +31,9 @@ func (in GlobalInput) Normalize() GlobalInput {
 
 // ChatInput captures validated input for the chat command.
 type ChatInput struct {
-	Prompt  string `json:"prompt,omitempty" validate:"omitempty,max=32768"`
-	Timeout string `json:"timeout,omitempty" validate:"omitempty,duration_gt_zero"`
+	Prompt      string `json:"prompt,omitempty" validate:"omitempty,max=32768"`
+	Timeout     string `json:"timeout,omitempty" validate:"omitempty,duration_gt_zero"`
+	AutoApprove bool   `json:"auto_approve,omitempty"`
 }
 
 // Normalize trims whitespace on user-provided fields.

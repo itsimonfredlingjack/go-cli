@@ -2,6 +2,7 @@ package di
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -40,7 +41,11 @@ func (f DefaultProviderFactory) NewProvider(cfg config.Config) (providers.Provid
 	case config.ProviderOpenAI:
 		apiKey, err := providerAPIKey(envLookup, cfg)
 		if err != nil {
-			return nil, err
+			if isLocalhostOpenAIBase(cfg.ProviderBaseURL) {
+				apiKey = "ollama"
+			} else {
+				return nil, err
+			}
 		}
 		return openaiprovider.NewProvider(openaiprovider.Options{
 			APIKey:  apiKey,
@@ -56,11 +61,24 @@ func (f DefaultProviderFactory) NewProvider(cfg config.Config) (providers.Provid
 		return anthropicprovider.NewProvider(anthropicprovider.Options{
 			APIKey:  apiKey,
 			BaseURL: cfg.ProviderBaseURL,
-			Delay:   f.MockDelay,
+			Model:   strings.TrimSpace(cfg.ModelName),
 		}), nil
 	default:
 		return nil, providers.MarkPermanent(fmt.Errorf("unknown provider %q", providerName))
 	}
+}
+
+func isLocalhostOpenAIBase(baseURL string) bool {
+	raw := strings.TrimSpace(baseURL)
+	if raw == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
 func providerAPIKey(env EnvLookup, cfg config.Config) (string, error) {

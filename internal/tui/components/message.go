@@ -324,7 +324,6 @@ func renderWithBorder(borderStyle lipgloss.Style, body string, width int) string
 	return box.Render(body)
 }
 
-
 func joinBody(header, content string) string {
 	if strings.TrimSpace(content) == "" {
 		return header

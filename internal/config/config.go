@@ -1,6 +1,10 @@
 package config
 
-import "time"
+import (
+	"time"
+
+	"github.com/codegentic/codegentic/internal/tools/skills"
+)
 
 const (
 	ProviderMock      = "mock"
@@ -23,6 +27,9 @@ type Config struct {
 	ProviderMaxRetries int
 	ToolMaxRetries     int
 	RetryBackoff       time.Duration
+
+	// SkillDirs are directories to scan for skill manifests (repo + user).
+	SkillDirs []string
 }
 
 // DefaultConfig returns defaults used when no files are present.
@@ -39,6 +46,7 @@ func DefaultConfig() Config {
 		ProviderMaxRetries: 2,
 		ToolMaxRetries:     2,
 		RetryBackoff:       200 * time.Millisecond,
+		SkillDirs:          skills.DefaultSkillDirs(),
 	}
 }
 

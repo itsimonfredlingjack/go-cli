@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +30,7 @@ func TestWhenNoConfigFilesExistItShouldReturnDefaults(t *testing.T) {
 	}
 
 	defaults := DefaultConfig()
-	if cfg != defaults {
+	if !reflect.DeepEqual(cfg, defaults) {
 		t.Fatalf("expected defaults %+v, got %+v", defaults, cfg)
 	}
 }

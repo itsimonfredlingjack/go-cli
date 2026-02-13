@@ -7,7 +7,7 @@ import (
 	"github.com/codegentic/codegentic/internal/cli/contracts"
 )
 
-func TestWhenChatTimeoutIsInvalidItShouldReturnValidationError(t *testing.T) {
+func TestWhenChatTimeoutIsInvalidItShouldReturnValidationErrorWithActionableHint(t *testing.T) {
 	decoder := NewDecoder()
 
 	_, err := DecodeAndValidate[contracts.ChatInput](decoder, map[string]any{
@@ -17,8 +17,15 @@ func TestWhenChatTimeoutIsInvalidItShouldReturnValidationError(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected validation error")
 	}
-	if !strings.Contains(err.Error(), "validation failed") {
-		t.Fatalf("expected validation context, got %v", err)
+	if !strings.Contains(err.Error(), "Invalid") {
+		t.Fatalf("expected human-readable validation message, got %v", err)
+	}
+	// Error must map to actual flag and give actionable suggestion, not raw tag
+	if !strings.Contains(err.Error(), "--timeout") {
+		t.Fatalf("expected --timeout flag in error, got %v", err)
+	}
+	if strings.Contains(err.Error(), "duration_gt_zero") {
+		t.Fatalf("error must not expose raw tag duration_gt_zero")
 	}
 }
 

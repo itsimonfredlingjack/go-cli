@@ -1,17 +1,22 @@
 package agent
 
-import "time"
+import (
+	"time"
+
+	"github.com/codegentic/codegentic/internal/tools"
+)
 
 const defaultMaxToolIterations = 10
 
 // LoopPolicy controls retries and timeouts for provider and tool operations.
 type LoopPolicy struct {
-	ProviderTimeout    time.Duration
-	ToolTimeout        time.Duration
-	ProviderMaxRetries int
-	ToolMaxRetries     int
-	RetryBackoff       time.Duration
-	MaxToolIterations  int
+	ProviderTimeout     time.Duration
+	ToolTimeout         time.Duration
+	ProviderMaxRetries  int
+	ToolMaxRetries      int
+	RetryBackoff        time.Duration
+	MaxToolIterations   int
+	InteractiveApproval bool // when true, emit EventToolApprovalNeeded and wait on channel instead of calling Approver
 }
 
 // DefaultLoopPolicy returns the default execution policy.
@@ -51,6 +56,13 @@ func normalizeLoopPolicy(policy LoopPolicy) LoopPolicy {
 	return policy
 }
 
+// WithInteractiveApproval enables approval via event stream (for TUI) instead of Approver.
+func WithInteractiveApproval(enabled bool) LoopOption {
+	return func(loop *RuntimeLoop) {
+		loop.policy.InteractiveApproval = enabled
+	}
+}
+
 // LoopOption configures RuntimeLoop.
 type LoopOption func(*RuntimeLoop)
 
@@ -58,5 +70,14 @@ type LoopOption func(*RuntimeLoop)
 func WithPolicy(policy LoopPolicy) LoopOption {
 	return func(loop *RuntimeLoop) {
 		loop.policy = normalizeLoopPolicy(policy)
+	}
+}
+
+// WithApprover sets the human-in-the-loop approver for tools that require consent.
+func WithApprover(approver tools.Approver) LoopOption {
+	return func(loop *RuntimeLoop) {
+		if approver != nil {
+			loop.approver = approver
+		}
 	}
 }

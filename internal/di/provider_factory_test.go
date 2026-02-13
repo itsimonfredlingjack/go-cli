@@ -44,6 +44,41 @@ func TestWhenProviderNeedsApiKeyAndIsMissingItShouldReturnAuthError(t *testing.T
 	}
 }
 
+func TestWhenOpenAIBaseURLIsLocalhostAndApiKeyIsMissingItShouldUsePlaceholder(t *testing.T) {
+	var authHeader string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeader = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	factory := DefaultProviderFactory{Env: stubEnv{}}
+	provider, err := factory.NewProvider(config.Config{
+		ProviderName:      config.ProviderOpenAI,
+		ProviderBaseURL:   server.URL,
+		ProviderAPIKeyEnv: "OPENAI_API_KEY",
+		ModelName:         "llama3",
+	})
+	if err != nil {
+		t.Fatalf("expected success for localhost without key, got %v", err)
+	}
+
+	stream, err := provider.Stream(context.Background(), providers.Request{
+		Messages: []providers.Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	for range stream {
+	}
+
+	if authHeader == "" {
+		t.Fatalf("expected placeholder auth header for Ollama compatibility")
+	}
+}
+
 func TestWhenProviderIsUnknownItShouldReturnPermanentError(t *testing.T) {
 	factory := DefaultProviderFactory{Env: stubEnv{}}
 

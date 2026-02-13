@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/codegentic/codegentic/internal/agent"
 	"github.com/codegentic/codegentic/internal/cli/contracts"
+	"github.com/codegentic/codegentic/internal/tools"
 	"github.com/codegentic/codegentic/internal/tui/components"
 	"github.com/codegentic/codegentic/internal/tui/styles"
 )
@@ -25,6 +27,15 @@ const (
 	thinkingMinTicks      = 16 // 2s at 8fps
 	thinkingMaxTicks      = 24 // 3s at 8fps
 	defaultToolActionText = "working"
+
+	// PR2: workspace constraints
+	MaxTasksShown          = 10
+	ArgsHintMaxLen         = 60
+	MaxChangedShown        = 20
+	PathMaxLen             = 40
+	PreviewMaxLines        = 12
+	PreviewMaxCharsPerLine = 120
+	PreviewMaxTotalChars   = 2000
 )
 
 type initMsg struct{}
@@ -51,6 +62,24 @@ type toolRunState struct {
 	Action       string
 }
 
+// workItem is a task in the TASKS queue, built from events.
+type workItem struct {
+	Seq        int64
+	Role       agent.AgentRole
+	ToolName   string
+	ArgsHint   string
+	Status     string // "running" | "blocked" | "done" | "failed"
+	ToolCallID string
+	StartedAt  time.Time
+}
+
+// changedFile tracks files modified in the session (write_file/edit_file).
+type changedFile struct {
+	Path   string
+	Change string // "created" | "modified" | "touched"
+	Role   agent.AgentRole
+}
+
 // Model is the root bubbletea model for the Codegentic shell.
 type Model struct {
 	width      int
@@ -74,15 +103,30 @@ type Model struct {
 
 	activeTools map[string]toolRunState
 
+	// agentStatus tracks per-agent role status for multi-agent visibility.
+	agentStatus map[agent.AgentRole]agent.AgentState
+	// agentLastAction shows last tool + hint per role (AGENTS polish).
+	agentLastAction map[agent.AgentRole]string
+
+	// workItems is the TASKS queue (newest-first, max MaxTasksShown).
+	workItems   []workItem
+	workItemSeq int64
+
+	// changedFiles is the CHANGES list (session-scoped, write/edit only).
+	changedFiles []changedFile
+
 	pulseFrame             int
 	thinkingPhrase         string
 	thinkingTicksUntilSwap int
 	thinkingPhrases        []string
 	rng                    *rand.Rand
 
-	appName     string
-	modelName   string
-	sessionName string
+	appName      string
+	modelName    string
+	sessionName  string
+	providerName string
+	skillCount   int
+	autoApprove  bool
 
 	sidebarFocus          int
 	sidebarCollapsed      map[string]bool
@@ -92,6 +136,27 @@ type Model struct {
 	loop            agent.Loop
 	theme           styles.Theme
 	messageRenderer components.MessageRenderer
+
+	pendingApproval   *pendingApprovalState
+	snapshotMode      bool // when true, use static icons for deterministic snapshots
+	workspaceExpanded bool // when true, show full sidebar; when false, show mini-cards (Tab toggles)
+}
+
+type pendingApprovalState struct {
+	toolName string
+	input    string
+	role     agent.AgentRole
+	respChan chan tools.ApprovalResult
+	preview  *approvalPreview
+}
+
+type approvalPreview struct {
+	ToolName       string
+	Path           string
+	Summary        string
+	ContentPreview string // first N lines for write_file
+	OldSnippet     string // for edit_file
+	NewSnippet     string // for edit_file
 }
 
 // NewModel constructs the root TUI model.
@@ -130,10 +195,16 @@ func NewModel(opts Options) *Model {
 		appName:           appName,
 		modelName:         modelName,
 		sessionName:       sessionName,
+		providerName:      opts.ProviderName,
+		skillCount:        opts.SkillCount,
 		sidebarFocus:      0,
 		sidebarCollapsed:  defaultSidebarCollapsedState(),
+		agentStatus:       defaultAgentStatus(),
+		agentLastAction:   make(map[agent.AgentRole]string),
 		showShortcuts:     false,
 		loop:              opts.Loop,
+		autoApprove:       opts.AutoApprove,
+		snapshotMode:      opts.SnapshotMode,
 		theme:             theme,
 		messageRenderer: components.NewMessageRenderer(theme, components.MessageRendererOptions{
 			UserName:      "You",
@@ -228,10 +299,10 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.isSidebarEnabled() {
 		switch msg.String() {
 		case "tab":
-			m.cycleSidebarFocus(1)
+			m.workspaceExpanded = !m.workspaceExpanded
 			return m, nil
 		case "shift+tab":
-			m.cycleSidebarFocus(-1)
+			m.workspaceExpanded = !m.workspaceExpanded
 			return m, nil
 		case "left":
 			m.setSidebarCollapsed(m.sidebarFocusedSectionID(), true)
@@ -242,16 +313,47 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	if m.pendingApproval != nil {
+		key := strings.ToLower(msg.String())
+		approved := key == "y" || key == "enter"
+		if key == "n" {
+			approved = false
+		}
+		if key == "y" || key == "n" || key == "enter" {
+			select {
+			case m.pendingApproval.respChan <- tools.ApprovalResult{Approved: approved}:
+			default:
+			}
+			m.pendingApproval = nil
+			m.agentState = AgentStateThinking
+		}
+		if msg.Key().Code == tea.KeyEsc {
+			select {
+			case m.pendingApproval.respChan <- tools.ApprovalResult{Approved: false, Reason: "cancelled"}:
+			default:
+			}
+			m.pendingApproval = nil
+			m.agentState = AgentStateThinking
+		}
+		return m, nil
+	}
+
 	if m.streaming {
 		switch msg.Key().Code {
 		case tea.KeyEsc:
 			m.cancelActiveStream("Request cancelled by user")
+			return m, nil
+		case tea.KeyEnter:
+			// Block new submission during stream
+			return m, nil
 		case tea.KeyPgUp:
 			m.scrollBy(-m.chatHeight())
+			return m, nil
 		case tea.KeyPgDown:
 			m.scrollBy(m.chatHeight())
+			return m, nil
 		}
-		return m, nil
+		// Fall through: allow typing (runes, backspace, tab) during streaming
 	}
 
 	switch msg.Key().Code {
@@ -316,6 +418,7 @@ func (m *Model) submitInput() tea.Cmd {
 
 	m.streamID++
 	m.activeStreamID = m.streamID
+	m.resetAgentStatus()
 
 	return waitForStreamEvent(m.activeStreamID, m.streamEvents)
 }
@@ -362,6 +465,18 @@ func (m *Model) applyAgentEvent(event agent.Event) {
 			toolCallID = fmt.Sprintf("tool-%d", len(m.activeTools)+1)
 		}
 
+		m.setAgentWorking(event.Role)
+		argsHint := argsHintFromToolInput(name, event.ToolInput)
+		m.setAgentLastAction(event.Role, name+" "+argsHint)
+		m.addWorkItem(workItem{
+			Seq:        m.nextWorkItemSeq(),
+			Role:       event.Role,
+			ToolName:   name,
+			ArgsHint:   argsHint,
+			Status:     "running",
+			ToolCallID: toolCallID,
+			StartedAt:  time.Now(),
+		})
 		m.appendMessage(MessageToolCall, formatToolRunningContent(name, action, 0))
 		index := len(m.messages) - 1
 		m.activeTools[toolCallID] = toolRunState{
@@ -376,9 +491,37 @@ func (m *Model) applyAgentEvent(event agent.Event) {
 		m.agentState = AgentStateToolRunning
 		m.activeTool = name
 		m.lastEvent = "Running tool"
+	case agent.EventToolApprovalNeeded:
+		if event.ApprovalResponseChan != nil {
+			m.updateWorkItemStatus(event.ToolCallID, "blocked")
+			preview := buildApprovalPreview(safeToolName(event.ToolName), event.ToolInput)
+			m.pendingApproval = &pendingApprovalState{
+				toolName: safeToolName(event.ToolName),
+				input:    event.ToolInput,
+				role:     event.Role,
+				respChan: event.ApprovalResponseChan,
+				preview:  preview,
+			}
+			m.setAgentWaitingApproval(event.Role)
+			m.agentState = AgentStateAwaitingApproval
+			roleName := event.Role.DisplayName()
+			perm := strings.TrimSpace(event.Permission)
+			if perm != "" {
+				m.lastEvent = fmt.Sprintf("%s: approve %s (%s)?", roleName, safeToolName(event.ToolName), perm)
+			} else {
+				m.lastEvent = fmt.Sprintf("%s: approve %s?", roleName, safeToolName(event.ToolName))
+			}
+		}
 	case agent.EventToolCallDone:
 		toolCallID := strings.TrimSpace(event.ToolCallID)
+		doneStatus := "done"
+		if strings.TrimSpace(event.Content) != "" && (strings.Contains(strings.ToLower(event.Content), "error") || strings.Contains(event.Content, "denied")) {
+			doneStatus = "failed"
+		}
+		m.updateWorkItemStatus(toolCallID, doneStatus)
+		toolInput := event.ToolInput
 		if state, ok := m.activeTools[toolCallID]; ok {
+			toolInput = state.Input
 			elapsed := time.Since(state.StartedAt)
 			m.updateToolRunDone(state, event.Content, elapsed)
 			delete(m.activeTools, toolCallID)
@@ -386,6 +529,11 @@ func (m *Model) applyAgentEvent(event agent.Event) {
 			name := safeToolName(event.ToolName)
 			m.appendMessage(MessageToolCall, formatToolDoneContent(name, event.Content, 0, 0))
 		}
+		m.setAgentLastAction(event.Role, event.ToolName+" "+argsHintFromToolInput(event.ToolName, toolInput))
+		if doneStatus == "done" && (event.ToolName == "write_file" || event.ToolName == "edit_file") {
+			m.addChangedFile(event.ToolName, toolInput, event.Role)
+		}
+		m.setAgentDone(event.Role)
 		m.addTokenEstimate(event.Content)
 		m.agentState = AgentStateThinking
 		m.activeTool = ""
@@ -524,6 +672,122 @@ func safeToolName(name string) string {
 	return name
 }
 
+// argsHintFromToolInput returns a short hint from tool JSON input (path, pattern, etc.).
+func argsHintFromToolInput(toolName, input string) string {
+	var m map[string]interface{}
+	if err := json.Unmarshal([]byte(input), &m); err != nil {
+		return truncateStr(input, ArgsHintMaxLen)
+	}
+	var parts []string
+	switch strings.ToLower(toolName) {
+	case "read_file", "write_file", "edit_file":
+		if p, ok := m["path"]; ok {
+			if s, ok := p.(string); ok && s != "" {
+				parts = append(parts, truncateStr(s, 40))
+			}
+		}
+	case "list_dir":
+		if p, ok := m["path"]; ok {
+			if s, ok := p.(string); ok && s != "" {
+				parts = append(parts, truncateStr(s, 30))
+			} else {
+				parts = append(parts, ".")
+			}
+		} else {
+			parts = append(parts, ".")
+		}
+	case "grep":
+		if pat, ok := m["pattern"]; ok {
+			if s, ok := pat.(string); ok && s != "" {
+				parts = append(parts, truncateStr(s, 25))
+			}
+		}
+		if path, ok := m["path"]; ok {
+			if s, ok := path.(string); ok && s != "" {
+				parts = append(parts, "in "+truncateStr(s, 20))
+			}
+		}
+	default:
+		return truncateStr(input, ArgsHintMaxLen)
+	}
+	hint := strings.Join(parts, " ")
+	return truncateStr(hint, ArgsHintMaxLen)
+}
+
+func truncateStr(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if maxLen <= 0 || len(s) <= maxLen {
+		return s
+	}
+	if maxLen <= 3 {
+		return s[:maxLen]
+	}
+	return s[:maxLen-3] + "..."
+}
+
+// buildApprovalPreview parses tool input and builds a safe preview for write_file/edit_file.
+func buildApprovalPreview(toolName, input string) *approvalPreview {
+	switch strings.ToLower(toolName) {
+	case "write_file":
+		var p struct {
+			Path    string `json:"path"`
+			Content string `json:"content"`
+		}
+		if err := json.Unmarshal([]byte(input), &p); err != nil {
+			return &approvalPreview{ToolName: toolName, Summary: "parse error"}
+		}
+		size := len(p.Content)
+		op := "create"
+		// We don't know if file exists; use "write" to be safe
+		if size > 0 {
+			op = "write"
+		}
+		summary := fmt.Sprintf("%s, %d bytes", op, size)
+		lines := strings.Split(p.Content, "\n")
+		var buf strings.Builder
+		total := 0
+		for i, line := range lines {
+			if i >= PreviewMaxLines || total >= PreviewMaxTotalChars {
+				buf.WriteString("\n(+more truncated)")
+				break
+			}
+			trunc := line
+			if len(trunc) > PreviewMaxCharsPerLine {
+				trunc = trunc[:PreviewMaxCharsPerLine-3] + "..."
+			}
+			buf.WriteString(trunc)
+			buf.WriteString("\n")
+			total += len(trunc) + 1
+		}
+		return &approvalPreview{
+			ToolName:       toolName,
+			Path:           p.Path,
+			Summary:        summary,
+			ContentPreview: buf.String(),
+		}
+	case "edit_file":
+		var p struct {
+			Path      string `json:"path"`
+			OldString string `json:"old_string"`
+			NewString string `json:"new_string"`
+		}
+		if err := json.Unmarshal([]byte(input), &p); err != nil {
+			return &approvalPreview{ToolName: toolName, Summary: "parse error"}
+		}
+		oldTrunc := truncateStr(p.OldString, PreviewMaxCharsPerLine)
+		newTrunc := truncateStr(p.NewString, PreviewMaxCharsPerLine)
+		return &approvalPreview{
+			ToolName:   toolName,
+			Path:       p.Path,
+			Summary:    "replace",
+			OldSnippet: oldTrunc,
+			NewSnippet: newTrunc,
+		}
+	default:
+		return &approvalPreview{ToolName: toolName, Summary: truncateStr(input, 80)}
+	}
+}
+
 func estimateTokens(text string) int {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -648,6 +912,9 @@ func (m *Model) isSidebarEnabled() bool {
 
 func (m *Model) sidebarSectionOrder() []string {
 	return []string{
+		sidebarSectionAgents,
+		sidebarSectionTasks,
+		sidebarSectionChanges,
 		sidebarSectionSession,
 		sidebarSectionRuntime,
 		sidebarSectionTools,
@@ -741,7 +1008,9 @@ func (m *Model) sidebarBounds() (x, y, width, height int, ok bool) {
 	if sidebarWidth <= 0 {
 		return 0, 0, 0, 0, false
 	}
-	return chatPanelWidth + sidebarGapWidth, 1, sidebarWidth, m.chatHeight(), true
+	// Header is 2 lines; main area (chat+sidebar) starts at row 2
+	headerLines := 2
+	return chatPanelWidth + sidebarGapWidth, headerLines, sidebarWidth, m.chatHeight(), true
 }
 
 func (m *Model) setSidebarFocusBySectionID(sectionID string) {
@@ -762,8 +1031,9 @@ func (m *Model) setSidebarFocusBySectionID(sectionID string) {
 // SidebarUIState returns the current sidebar UI state for persistence.
 func (m *Model) SidebarUIState() UIState {
 	return normalizeUIState(UIState{
-		SidebarFocus:     m.sidebarFocus,
-		SidebarCollapsed: m.sidebarCollapsed,
+		SidebarFocus:      m.sidebarFocus,
+		SidebarCollapsed:  m.sidebarCollapsed,
+		WorkspaceExpanded: m.workspaceExpanded,
 	})
 }
 
@@ -771,6 +1041,7 @@ func (m *Model) applyInitialUIState(state UIState) {
 	normalized := normalizeUIState(state)
 	m.sidebarFocus = normalized.SidebarFocus
 	m.sidebarCollapsed = normalized.SidebarCollapsed
+	m.workspaceExpanded = normalized.WorkspaceExpanded
 }
 
 func isShortcutOverlayToggleKey(msg tea.KeyPressMsg) bool {
@@ -782,13 +1053,125 @@ func defaultSidebarCollapsedState() map[string]bool {
 	return map[string]bool{
 		sidebarSectionSession: false,
 		sidebarSectionRuntime: false,
+		sidebarSectionTasks:   false,
+		sidebarSectionChanges: false,
 		sidebarSectionTools:   false,
+		sidebarSectionAgents:  false,
 		sidebarSectionKeys:    false,
+	}
+}
+
+func defaultAgentStatus() map[agent.AgentRole]agent.AgentState {
+	return map[agent.AgentRole]agent.AgentState{
+		agent.RoleConductor:  agent.AgentStateIdle,
+		agent.RoleRepoScout:  agent.AgentStateIdle,
+		agent.RolePatchSmith: agent.AgentStateIdle,
+		agent.RoleReviewer:   agent.AgentStateIdle,
+	}
+}
+
+func (m *Model) resetAgentStatus() {
+	m.agentStatus = defaultAgentStatus()
+}
+
+func (m *Model) setAgentWorking(role agent.AgentRole) {
+	if m.agentStatus == nil {
+		m.agentStatus = defaultAgentStatus()
+	}
+	if role != "" {
+		m.agentStatus[role] = agent.AgentStateWorking
+	}
+}
+
+func (m *Model) setAgentWaitingApproval(role agent.AgentRole) {
+	if m.agentStatus == nil {
+		m.agentStatus = defaultAgentStatus()
+	}
+	if role != "" {
+		m.agentStatus[role] = agent.AgentStateWaitingApproval
+	}
+}
+
+func (m *Model) setAgentDone(role agent.AgentRole) {
+	if m.agentStatus == nil {
+		m.agentStatus = defaultAgentStatus()
+	}
+	if role != "" {
+		m.agentStatus[role] = agent.AgentStateDone
+	}
+}
+
+func (m *Model) setAgentLastAction(role agent.AgentRole, action string) {
+	if m.agentLastAction == nil {
+		m.agentLastAction = make(map[agent.AgentRole]string)
+	}
+	if role != "" && action != "" {
+		m.agentLastAction[role] = truncateStr(action, ArgsHintMaxLen+20)
+	}
+}
+
+func (m *Model) nextWorkItemSeq() int64 {
+	m.workItemSeq++
+	return m.workItemSeq
+}
+
+func (m *Model) addWorkItem(w workItem) {
+	m.workItems = append([]workItem{w}, m.workItems...)
+	if len(m.workItems) > MaxTasksShown {
+		m.workItems = m.workItems[:MaxTasksShown]
+	}
+}
+
+func (m *Model) updateWorkItemStatus(toolCallID, status string) {
+	for i := range m.workItems {
+		if m.workItems[i].ToolCallID == toolCallID {
+			m.workItems[i].Status = status
+			return
+		}
+	}
+}
+
+func (m *Model) addChangedFile(toolName, input string, role agent.AgentRole) {
+	var path string
+	var change string
+	var params map[string]interface{}
+	if err := json.Unmarshal([]byte(input), &params); err != nil {
+		return
+	}
+	if p, ok := params["path"]; ok {
+		if s, ok := p.(string); ok {
+			path = s
+		}
+	}
+	if path == "" {
+		return
+	}
+	switch toolName {
+	case "write_file":
+		change = "touched" // could be "created" if we checked existence; keep simple
+	case "edit_file":
+		change = "modified"
+	default:
+		change = "touched"
+	}
+	for i := range m.changedFiles {
+		if m.changedFiles[i].Path == path {
+			m.changedFiles[i].Change = change
+			m.changedFiles[i].Role = role
+			return
+		}
+	}
+	m.changedFiles = append(m.changedFiles, changedFile{Path: path, Change: change, Role: role})
+	if len(m.changedFiles) > MaxChangedShown {
+		m.changedFiles = m.changedFiles[:MaxChangedShown]
 	}
 }
 
 func normalizeUIState(state UIState) UIState {
 	order := []string{
+		sidebarSectionAgents,
+		sidebarSectionTasks,
+		sidebarSectionChanges,
 		sidebarSectionSession,
 		sidebarSectionRuntime,
 		sidebarSectionTools,
@@ -815,8 +1198,9 @@ func normalizeUIState(state UIState) UIState {
 	}
 
 	return UIState{
-		SidebarFocus:     focus,
-		SidebarCollapsed: collapsed,
+		SidebarFocus:      focus,
+		SidebarCollapsed:  collapsed,
+		WorkspaceExpanded: state.WorkspaceExpanded,
 	}
 }
 

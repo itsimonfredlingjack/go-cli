@@ -10,7 +10,7 @@ import (
 	"github.com/codegentic/codegentic/internal/config"
 )
 
-const uiStateSchemaVersion = 1
+const uiStateSchemaVersion = 2
 
 type persistedUIStateFile struct {
 	SchemaVersion int                               `json:"schema_version"`
@@ -18,8 +18,9 @@ type persistedUIStateFile struct {
 }
 
 type persistedSessionRecord struct {
-	SidebarFocus     int             `json:"sidebar_focus"`
-	SidebarCollapsed map[string]bool `json:"sidebar_collapsed"`
+	SidebarFocus      int             `json:"sidebar_focus"`
+	SidebarCollapsed  map[string]bool `json:"sidebar_collapsed"`
+	WorkspaceExpanded bool            `json:"workspace_expanded"`
 }
 
 // LoadUIState loads persisted UI state for a session.
@@ -52,8 +53,9 @@ func LoadUIState(sessionName string) (UIState, bool, error) {
 	}
 
 	state := normalizeUIState(UIState{
-		SidebarFocus:     record.SidebarFocus,
-		SidebarCollapsed: record.SidebarCollapsed,
+		SidebarFocus:      record.SidebarFocus,
+		SidebarCollapsed:  record.SidebarCollapsed,
+		WorkspaceExpanded: record.WorkspaceExpanded,
 	})
 	return state, true, nil
 }
@@ -88,8 +90,9 @@ func SaveUIState(sessionName string, state UIState) error {
 	normalized := normalizeUIState(state)
 	file.SchemaVersion = uiStateSchemaVersion
 	file.Sessions[normalizeSessionStateKey(sessionName)] = persistedSessionRecord{
-		SidebarFocus:     normalized.SidebarFocus,
-		SidebarCollapsed: normalized.SidebarCollapsed,
+		SidebarFocus:      normalized.SidebarFocus,
+		SidebarCollapsed:  normalized.SidebarCollapsed,
+		WorkspaceExpanded: normalized.WorkspaceExpanded,
 	}
 
 	encoded, err := json.MarshalIndent(file, "", "  ")

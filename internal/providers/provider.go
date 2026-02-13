@@ -12,6 +12,8 @@ type Message struct {
 type ToolDefinition struct {
 	Name        string
 	Description string
+	Permission  string // "read", "write", "shell", "net"
+	InputSchema any    // JSON Schema object for parameters; nil = empty object
 }
 
 // ToolResult captures one tool execution result from the loop.

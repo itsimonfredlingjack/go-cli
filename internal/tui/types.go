@@ -22,24 +22,30 @@ type Message = components.Message
 type AgentState string
 
 const (
-	AgentStateIdle        AgentState = "idle"
-	AgentStateThinking    AgentState = "thinking"
-	AgentStateToolRunning AgentState = "tool-running"
-	AgentStateError       AgentState = "error"
+	AgentStateIdle             AgentState = "idle"
+	AgentStateThinking         AgentState = "thinking"
+	AgentStateToolRunning      AgentState = "tool-running"
+	AgentStateAwaitingApproval AgentState = "awaiting-approval"
+	AgentStateError            AgentState = "error"
 )
 
 // Options controls initial model placeholders.
 type Options struct {
-	AppName     string
-	ModelName   string
-	SessionName string
-	Loop        agent.Loop
-	RandomSeed  int64
-	InitialUI   UIState
+	AppName      string
+	ModelName    string
+	SessionName  string
+	ProviderName string
+	SkillCount   int // number of loaded skills (0 = off)
+	Loop         agent.Loop
+	AutoApprove  bool
+	RandomSeed   int64
+	SnapshotMode bool // when true, use static icons (no spinner) for deterministic output
+	InitialUI    UIState
 }
 
 // UIState captures persisted TUI UI preferences.
 type UIState struct {
-	SidebarFocus     int
-	SidebarCollapsed map[string]bool
+	SidebarFocus      int
+	SidebarCollapsed  map[string]bool
+	WorkspaceExpanded bool
 }

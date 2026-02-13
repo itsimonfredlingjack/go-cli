@@ -294,40 +294,43 @@ func TestWhenSidebarHeaderIsClickedItShouldFocusSectionAndToggleCollapsedState(t
 	model.width = 140
 	model.height = 24
 
-	sidebarX, sidebarY, _, _, ok := model.sidebarBounds()
+	sidebarX, sidebarY, _, sidebarHeight, ok := model.sidebarBounds()
 	if !ok {
 		t.Fatalf("expected sidebar bounds in wide mode")
 	}
-	runtimeHeaderRow, ok := model.sidebarHeaderRow(sidebarSectionRuntime)
+	agentsHeaderRow, ok := model.sidebarHeaderRow(sidebarSectionAgents)
 	if !ok {
-		t.Fatalf("expected runtime header row")
+		t.Fatalf("expected agents header row")
+	}
+	if agentsHeaderRow >= sidebarHeight {
+		t.Fatalf("agents header row %d must be within visible sidebar height %d", agentsHeaderRow, sidebarHeight)
 	}
 
 	model.Update(tea.MouseClickMsg{
 		X:      sidebarX + 2,
-		Y:      sidebarY + runtimeHeaderRow,
+		Y:      sidebarY + agentsHeaderRow,
 		Button: tea.MouseLeft,
 	})
-	if got := model.sidebarFocusedSectionID(); got != sidebarSectionRuntime {
-		t.Fatalf("expected focus on runtime after click, got %q", got)
+	if got := model.sidebarFocusedSectionID(); got != sidebarSectionAgents {
+		t.Fatalf("expected focus on agents after click, got %q", got)
 	}
-	if !model.sidebarCollapsed[sidebarSectionRuntime] {
-		t.Fatalf("expected runtime to collapse on first click")
+	if !model.sidebarCollapsed[sidebarSectionAgents] {
+		t.Fatalf("expected agents to collapse on first click")
 	}
 
 	model.Update(tea.MouseClickMsg{
 		X:      sidebarX + 2,
-		Y:      sidebarY + runtimeHeaderRow,
+		Y:      sidebarY + agentsHeaderRow,
 		Button: tea.MouseLeft,
 	})
-	if model.sidebarCollapsed[sidebarSectionRuntime] {
-		t.Fatalf("expected runtime to expand on second click")
+	if model.sidebarCollapsed[sidebarSectionAgents] {
+		t.Fatalf("expected agents to expand on second click")
 	}
 }
 
 func TestWhenSidebarHeaderIsClickedInNarrowModeItShouldDoNothing(t *testing.T) {
 	model := NewModel(Options{RandomSeed: 1})
-	model.width = 96
+	model.width = 60
 	model.height = 24
 
 	model.Update(tea.MouseClickMsg{
@@ -335,35 +338,35 @@ func TestWhenSidebarHeaderIsClickedInNarrowModeItShouldDoNothing(t *testing.T) {
 		Y:      2,
 		Button: tea.MouseLeft,
 	})
-	if got := model.sidebarFocusedSectionID(); got != sidebarSectionSession {
-		t.Fatalf("expected focus to remain session in narrow mode, got %q", got)
+	if got := model.sidebarFocusedSectionID(); got != sidebarSectionAgents {
+		t.Fatalf("expected focus to remain agents in narrow mode (no sidebar), got %q", got)
 	}
-	if model.sidebarCollapsed[sidebarSectionSession] {
-		t.Fatalf("expected session collapse state unchanged in narrow mode")
+	if model.sidebarCollapsed[sidebarSectionAgents] {
+		t.Fatalf("expected agents collapse state unchanged in narrow mode")
 	}
 }
 
 func TestWhenMouseMovesAcrossSidebarHeadersItShouldTrackAndClearHoverState(t *testing.T) {
 	model := NewModel(Options{RandomSeed: 1})
 	model.width = 140
-	model.height = 24
+	model.height = 30
 
 	sidebarX, sidebarY, _, _, ok := model.sidebarBounds()
 	if !ok {
 		t.Fatalf("expected sidebar bounds in wide mode")
 	}
-	toolsHeaderRow, ok := model.sidebarHeaderRow(sidebarSectionTools)
+	sessionHeaderRow, ok := model.sidebarHeaderRow(sidebarSectionSession)
 	if !ok {
-		t.Fatalf("expected tools header row")
+		t.Fatalf("expected session header row")
 	}
 
 	model.Update(tea.MouseMotionMsg{
 		X:      sidebarX + 2,
-		Y:      sidebarY + toolsHeaderRow,
+		Y:      sidebarY + sessionHeaderRow,
 		Button: tea.MouseNone,
 	})
-	if model.sidebarHoverSectionID != sidebarSectionTools {
-		t.Fatalf("expected tools hover state, got %q", model.sidebarHoverSectionID)
+	if model.sidebarHoverSectionID != sidebarSectionSession {
+		t.Fatalf("expected session hover state, got %q", model.sidebarHoverSectionID)
 	}
 
 	model.Update(tea.MouseMotionMsg{
@@ -526,7 +529,7 @@ func TestWhenModelReceivesInitialUIStateItShouldApplyNormalizedSidebarValues(t *
 	model := NewModel(Options{
 		RandomSeed: 1,
 		InitialUI: UIState{
-			SidebarFocus: 6,
+			SidebarFocus: 9,
 			SidebarCollapsed: map[string]bool{
 				sidebarSectionRuntime: true,
 				"unknown":             true,
@@ -535,6 +538,7 @@ func TestWhenModelReceivesInitialUIStateItShouldApplyNormalizedSidebarValues(t *
 	})
 
 	state := model.SidebarUIState()
+	// With 7 sections (session,runtime,tasks,changes,tools,agents,keys), 9 % 7 = 2 (tasks)
 	if state.SidebarFocus != 2 {
 		t.Fatalf("expected normalized focus 2, got %d", state.SidebarFocus)
 	}

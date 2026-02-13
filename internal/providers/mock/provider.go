@@ -82,6 +82,66 @@ func (p *Provider) Stream(ctx context.Context, req providers.Request) (<-chan pr
 			}
 			p.emit(ctx, out, providers.StreamEvent{Kind: providers.EventDone})
 			return
+
+		case strings.Contains(lower, "write") && len(req.ToolResults) == 0:
+			if !p.emit(ctx, out, providers.StreamEvent{
+				Kind:      providers.EventToolCallStart,
+				ToolName:  "write_file",
+				ToolInput: `{"path":"test.txt","content":"hello"}`,
+				Text:      "Proposing write",
+			}) {
+				return
+			}
+			p.emit(ctx, out, providers.StreamEvent{Kind: providers.EventDone})
+			return
+
+		case strings.Contains(lower, "read") && len(req.ToolResults) == 0:
+			if !p.emit(ctx, out, providers.StreamEvent{
+				Kind:      providers.EventToolCallStart,
+				ToolName:  "read_file",
+				ToolInput: `{"path":"main.go"}`,
+				Text:      "Reading file",
+			}) {
+				return
+			}
+			p.emit(ctx, out, providers.StreamEvent{Kind: providers.EventDone})
+			return
+
+		case strings.Contains(lower, "list") && len(req.ToolResults) == 0:
+			if !p.emit(ctx, out, providers.StreamEvent{
+				Kind:      providers.EventToolCallStart,
+				ToolName:  "list_dir",
+				ToolInput: `{"path":"."}`,
+				Text:      "Listing dir",
+			}) {
+				return
+			}
+			p.emit(ctx, out, providers.StreamEvent{Kind: providers.EventDone})
+			return
+
+		case strings.Contains(lower, "grep") && len(req.ToolResults) == 0:
+			if !p.emit(ctx, out, providers.StreamEvent{
+				Kind:      providers.EventToolCallStart,
+				ToolName:  "grep",
+				ToolInput: `{"pattern":"func main","path":"."}`,
+				Text:      "Searching",
+			}) {
+				return
+			}
+			p.emit(ctx, out, providers.StreamEvent{Kind: providers.EventDone})
+			return
+
+		case strings.Contains(lower, "edit") && len(req.ToolResults) == 0:
+			if !p.emit(ctx, out, providers.StreamEvent{
+				Kind:      providers.EventToolCallStart,
+				ToolName:  "edit_file",
+				ToolInput: `{"path":"main.go","old_string":"package main","new_string":"package main"}`,
+				Text:      "Editing file",
+			}) {
+				return
+			}
+			p.emit(ctx, out, providers.StreamEvent{Kind: providers.EventDone})
+			return
 		}
 
 		if len(req.ToolResults) > 0 {

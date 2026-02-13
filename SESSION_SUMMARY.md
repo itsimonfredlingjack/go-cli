@@ -1,44 +1,15 @@
 # Session Summary
 
-Date: 2026-02-09
+> **Status: Archived.** This file captured a point-in-time snapshot. For current behavior, see `AGENT-LOOP.md` and `CLAUDE.md`. Session summaries and UI state are persisted per session via `tui.SaveUIState` / `tui.LoadUIState`; the sidebar collapse state and focus are restored when you restart the same session name.
+
+---
+
+Date: 2026-02-13
 Repo: `03-GO-CLI`
 
-## Completed
+## What was in place at archive time
 
-- Implemented robust OpenAI HTTP streaming adapter with SSE handling and tests.
-- Upgraded CLI ergonomics with explicit completion command support.
-- Added balanced input sanitization for prompt flow (CLI + TUI path).
-- Expanded Anthropic provider contract tests and coverage.
-- Delivered visual work in multiple phases:
-  - Bold Ops Console theme refresh.
-  - Phase 1.5 polish for compact/wide readability.
-  - Phase 2 structural layout: adaptive chat + interactive right sidebar.
-  - Keyboard shortcuts overlay toggled with `?`.
-
-## Current UX
-
-- Wide layout: sidebar supports `Tab`/`Shift+Tab` focus and `Left/Right` collapse/expand.
-- Shortcuts overlay: `?` open/close, `Esc` closes overlay.
-- Default provider behavior remains unchanged (`mock` by default).
-
-## Verification Run (latest)
-
-- `make lint-fix`
-- `make verify`
-- Smoke check: `./codegentic chat --prompt "hello"` -> `I heard: hello`
-
-## Suggested Next Steps
-
-1. Persist sidebar UI state (focus/collapse + maybe overlay preference) across sessions.
-2. Add mouse interaction for sidebar section toggle.
-3. Optional: expose theme variants via config.
-
-## Quick Smoke Checklist for Next Session
-
-- Start app: `./codegentic`
-- In wide terminal:
-  - Verify sidebar appears.
-  - Press `Tab` and `Shift+Tab` to move focus.
-  - Press `Left/Right` to collapse/expand sections.
-  - Press `?` to open/close shortcuts overlay.
-  - Press `Esc` to close overlay and cancel active stream.
+- Agent loop with streaming, tool calls, approval gates.
+- Tool permissions (read/write/shell/net) and skills platform.
+- `--auto-approve` and provider status (mock badge, Ollama support).
+- Human-readable validation errors.

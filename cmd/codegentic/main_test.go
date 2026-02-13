@@ -186,8 +186,8 @@ func TestWhenChatTimeoutIsInvalidItShouldReturnExitCodeTwo(t *testing.T) {
 	if exitCode != 2 {
 		t.Fatalf("expected exit code 2, got %d", exitCode)
 	}
-	if !strings.Contains(stderr.String(), "validation failed") {
-		t.Fatalf("expected validation error, got %q", stderr.String())
+	if !strings.Contains(stderr.String(), "--timeout") && !strings.Contains(stderr.String(), "Invalid") {
+		t.Fatalf("expected validation error with flag hint, got %q", stderr.String())
 	}
 }
 
@@ -204,7 +204,10 @@ func TestWhenHelpAliasIsUsedItShouldPrintHelpAndExitZero(t *testing.T) {
 	}
 }
 
-func TestWhenNonMockProviderIsSelectedWithoutApiKeyItShouldFailFast(t *testing.T) {
+func TestWhenNonMockProviderIsSelectedWithoutApiKeyItShouldFallbackToMock(t *testing.T) {
+	if os.Getenv("OPENAI_API_KEY") != "" {
+		t.Skip("OPENAI_API_KEY set; skipping")
+	}
 	tempDir := t.TempDir()
 	t.Setenv("HOME", tempDir)
 
@@ -223,10 +226,10 @@ func TestWhenNonMockProviderIsSelectedWithoutApiKeyItShouldFailFast(t *testing.T
 	var stderr bytes.Buffer
 
 	exitCode := run(context.Background(), []string{"--provider", "openai", "chat", "--prompt", "hello"}, &stdout, &stderr)
-	if exitCode != 1 {
-		t.Fatalf("expected exit code 1, got %d", exitCode)
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0 (fallback to mock), got %d", exitCode)
 	}
-	if !strings.Contains(stderr.String(), "OPENAI_API_KEY") {
-		t.Fatalf("expected missing API key hint, got %q", stderr.String())
+	if !strings.Contains(stderr.String(), "Using mock instead") {
+		t.Fatalf("expected fallback message, got %q", stderr.String())
 	}
 }

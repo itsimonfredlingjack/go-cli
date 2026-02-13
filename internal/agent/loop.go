@@ -16,12 +16,13 @@ import (
 type EventKind string
 
 const (
-	EventTextChunk     EventKind = "text_chunk"
-	EventToolCallStart EventKind = "tool_call_start"
-	EventToolCallDone  EventKind = "tool_call_done"
-	EventThinking      EventKind = "thinking"
-	EventError         EventKind = "error"
-	EventDone          EventKind = "done"
+	EventTextChunk          EventKind = "text_chunk"
+	EventToolCallStart      EventKind = "tool_call_start"
+	EventToolCallDone       EventKind = "tool_call_done"
+	EventToolApprovalNeeded EventKind = "tool_approval_needed"
+	EventThinking           EventKind = "thinking"
+	EventError              EventKind = "error"
+	EventDone               EventKind = "done"
 )
 
 // Event describes one output emitted by an agent loop iteration.
@@ -31,6 +32,12 @@ type Event struct {
 	ToolName   string
 	ToolInput  string
 	ToolCallID string
+	// Role is the agent responsible for this event (e.g. PatchSmith for write_file).
+	Role AgentRole
+	// Permission, when set for EventToolApprovalNeeded, explains why approval is required.
+	Permission string
+	// ApprovalResponseChan, when set for EventToolApprovalNeeded, receives the user's decision.
+	ApprovalResponseChan chan tools.ApprovalResult
 }
 
 // Loop is the streaming agent orchestration interface.
@@ -42,6 +49,7 @@ type Loop interface {
 type RuntimeLoop struct {
 	provider     providers.Provider
 	toolRegistry *tools.Registry
+	approver     tools.Approver
 	systemPrompt string
 	policy       LoopPolicy
 
@@ -54,6 +62,7 @@ func NewLoop(provider providers.Provider, toolRegistry *tools.Registry, systemPr
 	loop := &RuntimeLoop{
 		provider:     provider,
 		toolRegistry: toolRegistry,
+		approver:     tools.AutoApprover{},
 		systemPrompt: systemPrompt,
 		policy:       DefaultLoopPolicy(),
 		history:      make([]providers.Message, 0, 16),
@@ -210,15 +219,44 @@ func (l *RuntimeLoop) runProviderRequest(
 					input := providerEvent.ToolInput
 					toolCallID := fmt.Sprintf("tool-%d", *toolIterations)
 
+					role := RoleFromTool(name)
 					if !emit(ctx, out, Event{
 						Kind:       EventToolCallStart,
 						ToolName:   name,
 						ToolInput:  input,
 						ToolCallID: toolCallID,
+						Role:       role,
 						Content:    strings.TrimSpace(providerEvent.Text),
 					}) {
 						cancel()
 						return false, true
+					}
+
+					// Human-in-the-loop: request approval for write tools or when skill requires it
+					if approved, abort := l.requestToolApproval(ctx, out, name, input, toolCallID); abort {
+						cancel()
+						return false, true
+					} else if !approved {
+						result := providers.ToolResult{
+							Name:  name,
+							Input: input,
+							Error: tools.MsgApprovalDeniedByUser,
+						}
+						*toolResults = append(*toolResults, result)
+						l.appendHistory(providers.Message{Role: "tool", Content: formatToolHistory(result)})
+						if !emit(ctx, out, Event{
+							Kind:       EventToolCallDone,
+							ToolName:   name,
+							ToolInput:  input,
+							ToolCallID: toolCallID,
+							Role:       role,
+							Content:    result.Error,
+						}) {
+							cancel()
+							return false, true
+						}
+						needsProviderFollowUp = true
+						continue
 					}
 
 					result, loopErr := l.executeTool(ctx, name, input)
@@ -237,6 +275,7 @@ func (l *RuntimeLoop) runProviderRequest(
 						ToolName:   name,
 						ToolInput:  input,
 						ToolCallID: toolCallID,
+						Role:       role,
 						Content:    doneContent,
 					}) {
 						cancel()
@@ -402,12 +441,91 @@ func (l *RuntimeLoop) toolDefinitions() []providers.ToolDefinition {
 	registered := l.toolRegistry.List()
 	out := make([]providers.ToolDefinition, 0, len(registered))
 	for _, tool := range registered {
-		out = append(out, providers.ToolDefinition{
+		meta := tools.SkillInfo(tool)
+		schema := tools.SchemaFor(tool)
+		def := providers.ToolDefinition{
 			Name:        tool.Name(),
 			Description: tool.Description(),
-		})
+			Permission:  string(meta.Permission),
+			InputSchema: schemaToMap(schema),
+		}
+		if meta.RequiresApproval || meta.Permission.RequiresApproval() {
+			def.Description = def.Description + " [requires user approval]"
+		}
+		out = append(out, def)
 	}
 	return out
+}
+
+func schemaToMap(s tools.ParameterSchema) map[string]any {
+	out := map[string]any{
+		"type":       s.Type,
+		"properties": map[string]any{},
+	}
+	if s.Type == "" {
+		out["type"] = "object"
+	}
+	if s.Description != "" {
+		out["description"] = s.Description
+	}
+	if len(s.Properties) > 0 {
+		props := make(map[string]any)
+		for k, v := range s.Properties {
+			props[k] = map[string]any{
+				"type":        v.Type,
+				"description": v.Description,
+			}
+		}
+		out["properties"] = props
+	}
+	if len(s.Required) > 0 {
+		out["required"] = s.Required
+	}
+	return out
+}
+
+// requestToolApproval returns (approved, abort). When abort is true, the caller should cancel and return.
+func (l *RuntimeLoop) requestToolApproval(ctx context.Context, out chan<- Event, name, input, toolCallID string) (approved bool, abort bool) {
+	tool, ok := l.toolRegistry.Get(name)
+	if !ok {
+		return true, false // executeTool will handle "not found"
+	}
+	meta := tools.SkillInfo(tool)
+	if meta.Permission == tools.PermissionReadOnly && !meta.RequiresApproval {
+		return true, false
+	}
+
+	if l.policy.InteractiveApproval {
+		respChan := make(chan tools.ApprovalResult, 1)
+		role := RoleFromTool(name)
+		if !emit(ctx, out, Event{
+			Kind:                 EventToolApprovalNeeded,
+			ToolName:             name,
+			ToolInput:            input,
+			ToolCallID:           toolCallID,
+			Role:                 role,
+			Permission:           string(meta.Permission),
+			ApprovalResponseChan: respChan,
+		}) {
+			return false, true
+		}
+		select {
+		case <-ctx.Done():
+			return false, true
+		case result := <-respChan:
+			return result.Approved, false
+		}
+	}
+
+	req := tools.ApprovalRequest{ToolName: name, Input: input, Permission: meta.Permission}
+	result, err := l.approver.RequestApproval(ctx, req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, true
+		}
+		return false, false
+	}
+	return result.Approved, false
 }
 
 func formatToolHistory(result providers.ToolResult) string {

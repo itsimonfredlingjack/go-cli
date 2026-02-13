@@ -20,6 +20,14 @@ type Theme struct {
 	InputPlaceholder     lipgloss.Style
 	Help                 lipgloss.Style
 
+	// Workspace and review (PR3)
+	WorkspaceCard      lipgloss.Style
+	WorkspaceCardTitle lipgloss.Style
+	ReviewPanel        lipgloss.Style
+	ReviewPanelTitle   lipgloss.Style
+	FocusBorder        lipgloss.Style
+	ChatDimmed         lipgloss.Style
+
 	// Messages
 	User        lipgloss.Style
 	Assistant   lipgloss.Style
@@ -131,6 +139,38 @@ func NewTheme() Theme {
 			BorderStyle(lipgloss.NormalBorder()).
 			BorderTop(true).
 			BorderTopForeground(border),
+		WorkspaceCard: lipgloss.NewStyle().
+			Inherit(panel).
+			Padding(0, 1).
+			BorderStyle(lipgloss.NormalBorder()).
+			BorderTop(true).
+			BorderLeft(true).
+			BorderBottom(true).
+			BorderRight(true).
+			BorderForeground(panelBorder),
+		WorkspaceCardTitle: lipgloss.NewStyle().
+			Inherit(panel).
+			Foreground(text).
+			Bold(true).
+			Underline(true),
+		ReviewPanel: lipgloss.NewStyle().
+			Inherit(panel).
+			Padding(0, 1).
+			BorderStyle(lipgloss.NormalBorder()).
+			BorderTop(true).
+			BorderLeft(true).
+			BorderBottom(true).
+			BorderRight(true).
+			BorderForeground(warning),
+		ReviewPanelTitle: lipgloss.NewStyle().
+			Inherit(panel).
+			Foreground(warning).
+			Bold(true),
+		FocusBorder: lipgloss.NewStyle().
+			BorderForeground(primary),
+		ChatDimmed: lipgloss.NewStyle().
+			Inherit(canvas).
+			Foreground(textMuted),
 		User: lipgloss.NewStyle().
 			Inherit(canvas).
 			Foreground(text),

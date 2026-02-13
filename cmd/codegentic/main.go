@@ -10,9 +10,14 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/codegentic/codegentic/internal/agent"
 	"github.com/codegentic/codegentic/internal/cli/contracts"
+	"github.com/codegentic/codegentic/internal/cli/usage"
 	"github.com/codegentic/codegentic/internal/cli/validation"
+	"github.com/codegentic/codegentic/internal/config"
 	"github.com/codegentic/codegentic/internal/di"
+	"github.com/codegentic/codegentic/internal/providers"
+	"github.com/codegentic/codegentic/internal/tools/skills"
 	"github.com/codegentic/codegentic/internal/tui"
 )
 
@@ -97,7 +102,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if errors.As(err, &coded) {
 			exitCode = coded.code
 			message = coded.Error()
-		} else if isUsageError(err) {
+		} else if usage.IsUsageError(err) {
 			exitCode = 2
 		}
 
@@ -115,17 +120,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func isUsageError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "unknown command") ||
-		strings.Contains(msg, "unknown flag") ||
-		strings.Contains(msg, "validation failed") ||
-		strings.Contains(msg, "decode input")
-}
-
 func (a *app) newRootCommand() *cobra.Command {
 	var flagConfig string
 	var flagApp string
@@ -135,6 +129,7 @@ func (a *app) newRootCommand() *cobra.Command {
 	var flagProviderBaseURL string
 	var flagProviderAPIKeyEnv string
 	var flagVersion bool
+	var flagAutoApprove bool
 
 	root := &cobra.Command{
 		Use:           "codegentic",
@@ -146,7 +141,7 @@ func (a *app) newRootCommand() *cobra.Command {
 				return withExitCode(2, fmt.Errorf("unknown arguments: %s", strings.Join(args, " ")))
 			}
 
-			raw := map[string]any{}
+			raw := map[string]any{"auto_approve": flagAutoApprove}
 			chatInput, err := validation.DecodeAndValidate[contracts.ChatInput](a.decoder, raw)
 			if err != nil {
 				return withExitCode(2, err)
@@ -183,20 +178,22 @@ func (a *app) newRootCommand() *cobra.Command {
 	root.PersistentFlags().StringVar(&flagApp, "app", "", "Override app name")
 	root.PersistentFlags().StringVar(&flagModel, "model", "", "Override model name")
 	root.PersistentFlags().StringVar(&flagSession, "session", "", "Override session name")
-	root.PersistentFlags().StringVar(&flagProvider, "provider", "", "Select provider: mock|openai|anthropic")
+	root.PersistentFlags().StringVar(&flagProvider, "provider", "", "Provider (optional). Default mock works offline; use openai|anthropic for external APIs")
 	root.PersistentFlags().StringVar(&flagProviderBaseURL, "provider-base-url", "", "Override provider API base URL")
 	root.PersistentFlags().StringVar(&flagProviderAPIKeyEnv, "provider-api-key-env", "", "Override provider API key env var name")
 	root.PersistentFlags().BoolVarP(&flagVersion, "version", "v", false, "Show version")
+	root.PersistentFlags().BoolVar(&flagAutoApprove, "auto-approve", false, "Skip tool approval prompts (all tools auto-approved)")
 
-	root.AddCommand(a.newChatCommand())
+	root.AddCommand(a.newChatCommand(&flagAutoApprove))
 	root.AddCommand(a.newConfigCommand())
+	root.AddCommand(a.newDoctorCommand())
 	root.AddCommand(a.newCompletionCommand())
 	root.AddCommand(a.newVersionCommand())
 
 	return root
 }
 
-func (a *app) newChatCommand() *cobra.Command {
+func (a *app) newChatCommand(flagAutoApprove *bool) *cobra.Command {
 	var flagPrompt string
 	var flagTimeout string
 
@@ -206,8 +203,9 @@ func (a *app) newChatCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			raw := map[string]any{
-				"prompt":  flagPrompt,
-				"timeout": flagTimeout,
+				"prompt":       flagPrompt,
+				"timeout":      flagTimeout,
+				"auto_approve": flagAutoApprove != nil && *flagAutoApprove,
 			}
 
 			input, err := validation.DecodeAndValidate[contracts.ChatInput](a.decoder, raw)
@@ -247,6 +245,84 @@ func (a *app) newConfigCommand() *cobra.Command {
 
 	configCmd.AddCommand(showCmd)
 	return configCmd
+}
+
+func (a *app) newDoctorCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "doctor",
+		Short: "Run environment and config self-diagnosis",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return a.handleDoctor()
+		},
+	}
+}
+
+func (a *app) handleDoctor() error {
+	cfg, err := a.container.ConfigLoader.Load(a.globals)
+	if err != nil {
+		return withExitCode(1, fmt.Errorf("load config: %w", err))
+	}
+
+	keyStatus := a.container.ConfigLoader.APIKeyStatus(cfg)
+	sources := a.container.ConfigLoader.Sources(a.globals)
+	provider := cfg.ProviderName
+	if provider == "" {
+		provider = "mock"
+	}
+	isMock := provider == "mock"
+	extReady := isMock || keyStatus == "set"
+
+	fmt.Fprintln(a.stdout, "# codegentic doctor")
+	fmt.Fprintln(a.stdout)
+	fmt.Fprintln(a.stdout, "Core: Ready (no external APIs needed)")
+	fmt.Fprintln(a.stdout, "External providers: Optional (configure to enable)")
+	fmt.Fprintln(a.stdout)
+	fmt.Fprintln(a.stdout, "## Config sources")
+	for _, s := range sources {
+		fmt.Fprintf(a.stdout, "  %s\n", s)
+	}
+	fmt.Fprintln(a.stdout)
+	fmt.Fprintf(a.stdout, "## Provider: %s\n", provider)
+	if isMock {
+		fmt.Fprintln(a.stdout, "  Mode: mock (simulated, works offline)")
+		fmt.Fprintln(a.stdout, "  API key: not required")
+	} else {
+		fmt.Fprintf(a.stdout, "  API key env: %s\n", cfg.ProviderAPIKeyEnv)
+		fmt.Fprintf(a.stdout, "  Status: %s\n", keyStatus)
+		if !extReady {
+			fmt.Fprintf(a.stdout, "  To enable: set %s (e.g. export %s=sk-...)\n", cfg.ProviderAPIKeyEnv, cfg.ProviderAPIKeyEnv)
+		}
+	}
+	fmt.Fprintf(a.stdout, "  Model: %s\n", cfg.ModelName)
+	if cfg.ProviderBaseURL != "" {
+		fmt.Fprintf(a.stdout, "  Base URL: %s\n", cfg.ProviderBaseURL)
+	}
+	fmt.Fprintln(a.stdout)
+
+	skillDirs := cfg.SkillDirs
+	if len(skillDirs) == 0 {
+		skillDirs = skills.DefaultSkillDirs()
+	}
+	loaded, _ := skills.NewLoader(skillDirs).Load()
+	fmt.Fprintln(a.stdout, "## Skills")
+	if len(loaded) == 0 {
+		fmt.Fprintln(a.stdout, "  None loaded (add to .codegentic/skills or ~/.codegentic/skills)")
+	} else {
+		fmt.Fprintf(a.stdout, "  Loaded: %d\n", len(loaded))
+		for _, s := range loaded {
+			fmt.Fprintf(a.stdout, "    - %s\n", s.Manifest.Name)
+		}
+	}
+	fmt.Fprintln(a.stdout)
+
+	if extReady {
+		fmt.Fprintln(a.stdout, "Verdict: Ready")
+	} else {
+		fmt.Fprintln(a.stdout, "Verdict: Ready (core); external provider not configured")
+		fmt.Fprintln(a.stdout, "  → Run with default provider (mock) or set API key to use", provider)
+	}
+	return nil
 }
 
 func (a *app) newVersionCommand() *cobra.Command {
@@ -319,16 +395,36 @@ func (a *app) handleChat(ctx context.Context, input contracts.ChatInput) error {
 		cfg.ProviderTimeout = timeout
 	}
 
-	registry, err := a.container.ToolRegistryFactory.NewRegistry()
+	registry, err := a.container.ToolRegistryFactory.NewRegistry(cfg)
 	if err != nil {
 		return withExitCode(1, fmt.Errorf("build tool registry: %w", err))
 	}
-	loop, err := a.container.LoopFactory.NewLoop(cfg, registry)
+	skillDirs := cfg.SkillDirs
+	if len(skillDirs) == 0 {
+		skillDirs = skills.DefaultSkillDirs()
+	}
+	loadedSkills, _ := skills.NewLoader(skillDirs).Load()
+
+	var loopOpts []agent.LoopOption
+	if input.Prompt == "" && !input.AutoApprove {
+		loopOpts = append(loopOpts, agent.WithInteractiveApproval(true))
+	}
+	loop, err := a.container.LoopFactory.NewLoop(cfg, registry, loopOpts...)
 	if err != nil {
-		return withExitCode(1, fmt.Errorf("create loop: %w", err))
+		if errors.Is(err, providers.ErrAuth) && cfg.ProviderName != config.ProviderMock {
+			fmt.Fprintf(a.stderr, "Provider %s requires an API key. Using mock instead. See: codegentic doctor\n", cfg.ProviderName)
+			cfg.ProviderName = config.ProviderMock
+			loop, err = a.container.LoopFactory.NewLoop(cfg, registry, loopOpts...)
+		}
+		if err != nil {
+			return withExitCode(1, fmt.Errorf("create loop: %w", err))
+		}
 	}
 
 	if input.Prompt != "" {
+		if input.AutoApprove {
+			fmt.Fprintln(a.stderr, "[auto-approve] Tools will run without confirmation.")
+		}
 		output, err := di.RunPrompt(ctx, loop, input.Prompt)
 		if strings.TrimSpace(output) != "" {
 			fmt.Fprintln(a.stdout, strings.TrimSpace(output))
@@ -340,10 +436,13 @@ func (a *app) handleChat(ctx context.Context, input contracts.ChatInput) error {
 	}
 
 	options := tui.Options{
-		AppName:     cfg.AppName,
-		ModelName:   cfg.ModelName,
-		SessionName: cfg.SessionName,
-		Loop:        loop,
+		AppName:      cfg.AppName,
+		ModelName:    cfg.ModelName,
+		SessionName:  cfg.SessionName,
+		ProviderName: cfg.ProviderName,
+		SkillCount:   len(loadedSkills),
+		Loop:         loop,
+		AutoApprove:  input.AutoApprove,
 	}
 	if initialUI, ok, err := tui.LoadUIState(cfg.SessionName); err == nil && ok {
 		options.InitialUI = initialUI
@@ -368,6 +467,8 @@ func (a *app) handleConfigShow() error {
 		fmt.Fprintf(a.stdout, "- %s\n", source)
 	}
 	fmt.Fprintln(a.stdout)
+	fmt.Fprintln(a.stdout, "# external providers are optional; default (mock) works offline")
+	fmt.Fprintln(a.stdout)
 	fmt.Fprintf(a.stdout, "app_name = %q\n", cfg.AppName)
 	fmt.Fprintf(a.stdout, "model_name = %q\n", cfg.ModelName)
 	fmt.Fprintf(a.stdout, "session_name = %q\n", cfg.SessionName)
@@ -375,6 +476,15 @@ func (a *app) handleConfigShow() error {
 	fmt.Fprintf(a.stdout, "provider_base_url = %q\n", cfg.ProviderBaseURL)
 	fmt.Fprintf(a.stdout, "provider_api_key_env = %q\n", cfg.ProviderAPIKeyEnv)
 	fmt.Fprintf(a.stdout, "provider_api_key_status = %q\n", a.container.ConfigLoader.APIKeyStatus(cfg))
+	skillDirs := cfg.SkillDirs
+	if len(skillDirs) == 0 {
+		skillDirs = skills.DefaultSkillDirs()
+	}
+	loaded, _ := skills.NewLoader(skillDirs).Load()
+	fmt.Fprintf(a.stdout, "skills_loaded = %d\n", len(loaded))
+	for _, s := range loaded {
+		fmt.Fprintf(a.stdout, "  - %s\n", s.Manifest.Name)
+	}
 	fmt.Fprintf(a.stdout, "provider_timeout = %q\n", cfg.ProviderTimeout)
 	fmt.Fprintf(a.stdout, "tool_timeout = %q\n", cfg.ToolTimeout)
 	fmt.Fprintf(a.stdout, "provider_max_retries = %d\n", cfg.ProviderMaxRetries)
